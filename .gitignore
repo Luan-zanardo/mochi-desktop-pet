@@ -1,0 +1,6 @@
+﻿# configurações e dados pessoais de cada PC (nome, Jira, placar)
+bitu_config.json
+bichinho.ico
+ajudante.log
+__pycache__/
+*.pyc
