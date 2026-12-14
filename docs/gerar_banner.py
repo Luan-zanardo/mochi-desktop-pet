@@ -2,7 +2,7 @@
 
 Uso: py docs/gerar_banner.py
 """
-import os, sys
+import os, random, sys
 PASTA = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PASTA)
 import aparencia as apc
@@ -118,3 +118,61 @@ os.makedirs(os.path.join(PASTA, "docs"), exist_ok=True)
 open(os.path.join(PASTA, "docs", "banner.svg"), "w", encoding="utf-8").write(banner)
 open(os.path.join(PASTA, "docs", "turma.svg"), "w", encoding="utf-8").write(turma)
 print("ok", len(banner), len(turma))
+
+# ---------- imagem de prévia para redes sociais (1280x640, estática) ----------
+SW, SH = 1280, 640
+S3 = 17
+mx, my = 830, 300 - apc.H * S3 // 2 + 20
+grande = sprite({}, mx, my, S3, eyes="happy", arm="up")
+random.seed(11)
+pontos = "".join(f'<circle cx="{random.uniform(20, SW - 20):.0f}" cy="{random.uniform(15, SH - 170):.0f}" '
+                 f'r="{random.choice([1, 1.5, 2, 2.5])}" fill="#fff" opacity="{random.uniform(0.2, 0.85):.2f}"/>'
+                 for _ in range(70))
+S4 = 6
+fila = []
+chao = SH - 64
+for i, (ap, _) in enumerate(variacoes[1:]):
+    x0 = 70 + i * 128
+    fila.append(sprite(ap, x0, chao - apc.H * S4, S4))
+chips = []
+cx = 92
+for t in ("Python", "zero dependências", "multiplayer na LAN", "Jira"):
+    w = 22 + len(t) * 11.2
+    chips.append(f'<rect x="{cx}" y="350" width="{w:.0f}" height="40" rx="20" fill="#FFFFFF" fill-opacity="0.14" '
+                 f'stroke="#FFFFFF" stroke-opacity="0.35"/><text x="{cx + w / 2:.0f}" y="377" text-anchor="middle" '
+                 f'font-family="Segoe UI, Verdana, sans-serif" font-size="19" font-weight="600" fill="#FFFFFF">{t}</text>')
+    cx += w + 12
+bx, by = mx - 250, my - 92
+social = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{SW}" height="{SH}" viewBox="0 0 {SW} {SH}" shape-rendering="crispEdges">
+  <defs>
+    <linearGradient id="ceu2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B1B5A"/><stop offset="0.55" stop-color="#5B3FA0"/><stop offset="1" stop-color="#FF8FB8"/>
+    </linearGradient>
+    <radialGradient id="brilho2" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFD6E7" stop-opacity="0.6"/><stop offset="1" stop-color="#FFD6E7" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="{SW}" height="{SH}" fill="url(#ceu2)"/>
+  {pontos}
+  <circle cx="{mx + apc.W * S3 / 2:.0f}" cy="{my + apc.H * S3 / 2:.0f}" r="250" fill="url(#brilho2)" shape-rendering="geometricPrecision"/>
+  <rect y="{SH - 64}" width="{SW}" height="64" fill="#1A1033" opacity="0.6"/>
+  <g fill="#FFFFFF" opacity="0.3">{''.join(f'<rect x="{SW - 330 + k * 44}" y="{SH - 46}" width="28" height="28" rx="6"/>' for k in range(6))}</g>
+  {''.join(fila)}
+  <ellipse cx="{mx + apc.W * S3 / 2:.0f}" cy="{my + apc.H * S3 + 8:.0f}" rx="{apc.W * S3 / 2.4:.0f}" ry="11" fill="#1A1033" opacity="0.35" shape-rendering="geometricPrecision"/>
+  {grande}
+  <g shape-rendering="geometricPrecision">
+    <rect x="{bx}" y="{by}" width="330" height="62" rx="18" fill="#FFFFFF"/>
+    <path d="M{bx + 250},{by + 61} l22,0 l-6,24 z" fill="#FFFFFF"/>
+    <text x="{bx + 165}" y="{by + 40}" text-anchor="middle" font-family="Segoe UI, Verdana, sans-serif" font-size="24" font-weight="600" fill="#3A2470">Oi! Posso morar aqui? 🐾</text>
+    <path d="M0,6 C0,-2 10,-2 10,6 C10,-2 20,-2 20,6 C20,14 10,18 10,22 C10,18 0,14 0,6 Z" fill="#FF6B9A" transform="translate({mx - 40},{my + 10}) scale(1.3)"/>
+    <path d="M0,6 C0,-2 10,-2 10,6 C10,-2 20,-2 20,6 C20,14 10,18 10,22 C10,18 0,14 0,6 Z" fill="#FF6B9A" opacity="0.7" transform="translate({mx + apc.W * S3 + 18},{my - 20}) scale(1)"/>
+    <text x="88" y="200" font-family="Segoe UI, Verdana, sans-serif" font-size="128" font-weight="800" fill="#FFFFFF" letter-spacing="-3">Mochi</text>
+    <text x="94" y="262" font-family="Segoe UI, Verdana, sans-serif" font-size="38" font-weight="600" fill="#FFD6E7">o bichinho que mora na sua tela</text>
+    <text x="94" y="310" font-family="Segoe UI, Verdana, sans-serif" font-size="24" fill="#E8DFFF">a pixel-art desktop pet for Windows</text>
+    {''.join(chips)}
+    <text x="94" y="448" font-family="Consolas, monospace" font-size="20" fill="#FFFFFF" opacity="0.75">github.com/Luan-zanardo/mochi-desktop-pet</text>
+  </g>
+</svg>
+'''
+open(os.path.join(PASTA, "docs", "social-preview.svg"), "w", encoding="utf-8").write(social)
+print("social ok")
