@@ -9,6 +9,9 @@
 <img src="https://img.shields.io/badge/depend%C3%AAncias-zero-FF6B9A?style=for-the-badge" alt="Zero dependências">
 <img src="https://img.shields.io/badge/rede-LAN%20(UDP)-8C5BFF?style=for-the-badge" alt="Rede local">
 <img src="https://img.shields.io/badge/Jira-integrado-0052CC?style=for-the-badge&logo=jira&logoColor=white" alt="Integração com Jira">
+<a href="https://github.com/Luan-zanardo/mochi-desktop-pet/releases/latest"><img src="https://img.shields.io/github/v/release/Luan-zanardo/mochi-desktop-pet?style=for-the-badge&color=FF8FB8&label=vers%C3%A3o" alt="Última versão"></a>
+
+<p><i>🇺🇸 A pixel-art desktop pet for Windows: it walks on your taskbar, comments on what you do, visits your friends' PCs over the LAN and reminds you of your Jira tasks. Pure Python, zero dependencies.</i></p>
 
 <h3>Um pet em pixel art que anda em cima da sua barra de tarefas,<br>comenta o que você faz, visita os PCs dos amigos e, de vez em quando, saca uma bazuca.</h3>
 
@@ -80,11 +83,13 @@ Editor com prévia animada, **ícone na bandeja** que acompanha o visual e uma j
 
 ## 🚀 Começando
 
+> **Mais fácil:** baixe o `.zip` da [última versão](https://github.com/Luan-zanardo/mochi-desktop-pet/releases/latest), extraia e dê dois cliques em `iniciar.bat`.
+>
 > **Precisa só do Python 3** para Windows (o instalador oficial já traz o tkinter). Não tem `pip install`.
 
 ```powershell
-git clone https://github.com/Luan-zanardo/mochi-bichinho-de-tela.git
-cd mochi-bichinho-de-tela
+git clone https://github.com/Luan-zanardo/mochi-desktop-pet.git
+cd mochi-desktop-pet
 .\iniciar.bat
 ```
 
