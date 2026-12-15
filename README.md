@@ -121,28 +121,45 @@ Clique com o botão direito no bichinho (ou no ícone da bandeja):
 ├─ Sumir por um tempo    ▸  5 min · 15 min · 30 min · 1 h · 2 h · até eu chamar
 ├─ ☑ Ficar paradinho
 ├─ ☑ Modo silencioso
+├─ Parar de dançar          (só quando está dançando com música)
+├─ Notificações (N novas)... (só quando há avisos novos)
+├─ Abrir a central...
 ├─ Editar aparência...
-├─ Configurações...
-├─ Rede                  ▸  PCs encontrados, ordem das telas
 └─ Sair
 ```
 
 ### 🙈 Sumir por um tempo
-Precisa apresentar algo ou focar? **Sumir por um tempo** esconde o bichinho (com uma nuvenzinha de fumaça) por 5 min, 15 min, 30 min, 1 h, 2 h ou até você chamar. Enquanto isso ele não fala, não aceita visitas e as visitas que estavam aqui voltam pra casa. Quando o tempo acaba, ele volta sozinho caindo do céu. Para trazer antes, use **Aparecer agora** no menu ou nas Configurações.
+Precisa apresentar algo ou focar? **Sumir por um tempo** esconde o bichinho (com uma nuvenzinha de fumaça) por 5 min, 15 min, 30 min, 1 h, 2 h ou até você chamar. Enquanto isso ele não fala, não aceita visitas e as visitas que estavam aqui voltam pra casa. Quando o tempo acaba, ele volta sozinho caindo do céu. Para trazer antes, use **Aparecer agora** no menu ou na Central.
 
 ---
 
-## ⚙️ Configurações
+## ⚙️ Central do Mochi
 
-Clique no ícone da bandeja. Tudo vale na hora e fica salvo.
+Clique no ícone da bandeja (ou **Abrir a central...** no menu). Tudo vale na hora e fica salvo.
 
-| Aba | Liga / desliga |
+| Página | O que tem |
 |---|---|
-| **Geral** | Ficar paradinho · Modo silencioso · Esconder em tela cheia · Abrir junto com o Windows |
-| **Comportamento** | Comentar os programas · Reagir a digitação, mouse e Ctrl+C · Lembretes de horário · Cochilar quando o PC fica parado · Loucuras automáticas (frequência: *de vez em nunca*, *normal* ou *caos total*) |
-| **Rede e amigos** | Aceitar visitas e convites · Passear sozinho pelos PCs dos amigos · Brincar sozinho com as visitas · Receber festa, foguetes, bolas e reações |
-| **Jira** | Conectar · Lembretes de vez em quando · Ver minhas tarefas |
-| **Sobre** | Atalhos e pasta dos arquivos |
+| **Início** | Integrações ligadas, avisos não lidos, erros e os últimos avisos |
+| **Plugins e integrações** | Catálogo com busca e filtro por categoria: ligar, desligar, configurar, contas, o que cada um acessa, limitações e o que você precisa configurar |
+| **Notificações** | Ligar/desligar, prioridade mínima, tempo na tela, som, horário silencioso, silenciar por serviço e histórico com filtros |
+| **Mascote** | Ficar paradinho · Modo silencioso · Esconder em tela cheia · Aparência · Sumir por um tempo |
+| **Animações e jeitinho** | Comentar os programas · Reagir a digitação, mouse e Ctrl+C · Lembretes de horário · Cochilar · Loucuras automáticas (frequência: *de vez em nunca*, *normal* ou *caos total*) |
+| **Rede e amigos** | PCs encontrados, ordem das telas, visitas, passeios, brincadeiras |
+| **Privacidade** | O que está guardado, revogar acesso de cada plugin, apagar histórico e tudo das integrações |
+| **Sistema** | Abrir junto com o Windows, memória e threads, log de erros, sobre |
+
+## 🧩 Plugins
+
+Cada plugin liga e desliga sozinho e **não roda nada em segundo plano quando está desligado**. Dá para controlar em três níveis: **global** (todas as integrações), **plugin** e **conta**.
+
+| Plugin | O que faz | Precisa configurar? |
+|---|---|---|
+| 🎵 **Spotify (este PC)** | Dança enquanto a música toca no app do Spotify deste PC; para no pause ou no anúncio. Estilo, intensidade, mostrar o nome da música, só quando você está no PC | Não: lê só o título da janela do Spotify |
+| 💻 **Sistema do Windows** | Bateria baixa (limite ajustável), carregador, **modo gamer** (some enquanto um jogo está aberto e volta quando fecha) e lembretes de horário | Não |
+| 📋 **Jira** | O Jira de sempre, agora como plugin (pode desligar) | Endereço do Jira, e-mail e token de API |
+| 📬 Gmail, Outlook, IMAP, agendas, Spotify (conta), GitHub, Discord, Telegram e outros | **Em desenvolvimento.** Aparecem no catálogo com a análise do que cada um exige, sem botão de conectar | Ver [docs/integracoes.md](docs/integracoes.md) |
+
+A dança acompanha o **estado** da reprodução (tocando ou pausado); não sincroniza passos com o áudio.
 
 ---
 
@@ -253,7 +270,10 @@ A busca é sempre `assignee = currentUser() AND statusCategory != Done`, e ele a
 
 - **Não lê teclas** nem o conteúdo da área de transferência. Só percebe *que* algo aconteceu.
 - O **token do Jira** fica no **Gerenciador de Credenciais do Windows** (nunca no `bitu_config.json`), só trafega por HTTPS e só vai para o endereço do seu Jira.
-- As **tarefas do Jira nunca vão para a rede** dos amigos.
+- **Tokens das integrações** ficam criptografados com a proteção do Windows (DPAPI) em `companion_cofre.dat`: só o seu usuário, neste PC, consegue abrir. Nunca vão para o `bitu_config.json` nem para o log.
+- O **log** apaga automaticamente qualquer coisa com cara de token ou senha.
+- As **tarefas do Jira e os dados das integrações nunca vão para a rede** dos amigos.
+- Plugins só vêm de dentro do app: **não existe instalação de código de terceiros**.
 - Na rede local só trafega o estado dos bichinhos (posição, nome, aparência, visitas, brincadeiras, recados), o nome do PC e há quanto tempo ele está ocioso. **Não existe comando remoto.**
 
 ---
@@ -264,9 +284,12 @@ A busca é sempre `assignee = currentUser() AND statusCategory != Done`, e ele a
 ajudante.pyw     o programa: bichinho, loucuras, rede, visitas e brincadeiras
 aparencia.py     desenho em pixel art e geração do ícone
 editor.py        janela de editar aparência
-painel.py        janela de Configurações
+central/         Central do Mochi (janela com navegação lateral e uma página por arquivo)
+companion/       integrações: plugins, contas, cofre, eventos, notificações (ver docs/integracoes.md)
+painel.py        compatibilidade: aponta para a Central
 bandeja.py       ícone perto do relógio (ctypes puro)
 jira_bitu.py     cliente do Jira, cofre do token e quadro de tarefas
+tests/           testes automáticos (py -m unittest discover -s tests)
 docs/            banner e imagens deste README (gerar_banner.py recria)
 ```
 

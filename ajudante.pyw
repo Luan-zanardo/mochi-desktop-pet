@@ -75,6 +75,12 @@ import editor  # noqa: E402
 import jira_bitu as jb  # noqa: E402
 import painel  # noqa: E402
 
+try:  # integrações: se algo der errado aqui, o mascote continua funcionando sem elas
+    import companion  # noqa: E402
+except Exception:  # pragma: no cover
+    companion = None
+    _ERRO_COMPANION = traceback.format_exc()
+
 # overrides por variável de ambiente (usado nos testes)
 PORTA = int(os.environ.get("BITU_PORTA", PORTA))
 GRUPO = os.environ.get("BITU_GRUPO", GRUPO)
@@ -85,6 +91,29 @@ if os.environ.get("BITU_PEERS"):
 def dbg(*a):
     if os.environ.get("BITU_DEBUG"):
         print(f"[{os.environ.get('BITU_NOME', '')} {time.strftime('%H:%M:%S')}]", *a, flush=True)
+
+
+_SEGREDOS = None
+
+
+def log_erro(*partes):
+    """Registra um erro técnico no ajudante.log (máx. ~512 KB), apagando qualquer coisa com cara de token."""
+    global _SEGREDOS
+    import re
+    if _SEGREDOS is None:
+        _SEGREDOS = re.compile(r"(?i)(bearer\s+|basic\s+|(?:access|refresh|id)_token[\"':= ]+|"
+                               r"(?:token|secret|senha|password|apikey|api_key|client_secret)[\"':= ]+)[^\s\"',&]+")
+    texto = " ".join(str(p) for p in partes)
+    texto = _SEGREDOS.sub(lambda m: m.group(1) + "***", texto)
+    dbg(texto)
+    arq = os.path.join(AQUI, "ajudante.log")
+    try:
+        if os.path.exists(arq) and os.path.getsize(arq) > 512 * 1024:
+            os.replace(arq, arq + ".1")
+        with open(arq, "a", encoding="utf-8") as f:
+            f.write(datetime.datetime.now().isoformat(timespec="seconds") + " " + texto + "\n")
+    except OSError:
+        pass
 
 
 def carregar_config():
@@ -702,7 +731,7 @@ class Visitante:
                 s.pose_reset()
         if s.dragging or s.esconde:
             return
-        if not s.on_ground or s.vy < 0:
+        if not s.on_ground or s.vy != 0:  # != 0: termina a aterrissagem mesmo parando a <0,5 px do chão
             s.vy += 1500 * dt
             s.x += s.vx * dt
             s.y += s.vy * dt
@@ -1077,6 +1106,9 @@ class Pet:
         self.effects, self.pending = [], []
         self.bubble = None
         self.oculto_ate = 0.0  # "sumir por um tempo"
+        self.gamer = None      # modo gamer: nome do jogo aberto (escondido enquanto joga)
+        self.musica = None     # dançando com música: {"intensidade", "estilo", "so_ativo"}
+        self.companion = None
         self.iniciar_opcoes()
         self.dt = 1 / FPS
         self.last = time.monotonic()
@@ -1138,6 +1170,7 @@ class Pet:
 
         self.jira_iniciar()
         self.criar_bandeja()
+        self.iniciar_companion()
         self.bind()
         self.tick()
 
@@ -1960,11 +1993,13 @@ class Pet:
     def popup_menu(self):
         m = tk.Menu(self.root, tearoff=0)
         # cabeçalho: quem é e onde está
-        if self.oculto:
+        if self.gamer:
+            estado = "modo gamer"
+        elif self.oculto:
             mins = self.minutos_oculto()
             estado = f"escondido (volta em {mins} min)" if mins else "escondido"
         elif self.present:
-            estado = "paradinho" if self.parado.get() else "em casa"
+            estado = "dançando" if self.musica else ("paradinho" if self.parado.get() else "em casa")
         else:
             estado = f"passeando no PC do {self.onde_esta()}" if self.onde_esta() else "viajando..."
         m.add_command(label=f"🐾  {self.nome} — {estado}", state="disabled")
@@ -1984,20 +2019,25 @@ class Pet:
         m.add_cascade(label=f"Visitas ({len(self.visitantes)})" if self.visitantes else "Visitas",
                       menu=self.menu_visitas(m))
         m.add_cascade(label="Brincadeiras em rede", menu=self.menu_brincadeiras(m))
-        m.add_cascade(label="Jira - minhas tarefas", menu=self.menu_jira(m))
+        if self.jira_ligado():
+            m.add_cascade(label="Jira - minhas tarefas", menu=self.menu_jira(m))
         m.add_separator()
 
         # 3) liga/desliga rápido
+        if self.musica:
+            m.add_command(label="Parar de dançar", command=lambda: self.musica_dancar(False))
         if not self.oculto:
             m.add_cascade(label="Sumir por um tempo", menu=self.menu_sumir(m))
         m.add_checkbutton(label="Ficar paradinho", variable=self.parado)
         m.add_checkbutton(label="Modo silencioso", variable=self.muted)
         m.add_separator()
 
-        # 4) ajustes
-        m.add_command(label=f"Editar aparência...", command=self.abrir_editor)
-        m.add_command(label="Configurações...", command=self.abrir_painel)
-        m.add_cascade(label="Rede", menu=self.menu_rede(m))
+        # 4) o resto fica na Central (plugins, notificações, rede, privacidade, sistema)
+        nao_lidas = self.companion.notificacoes.nao_lidas() if self.companion else 0
+        if nao_lidas:
+            m.add_command(label=f"Notificações ({nao_lidas} novas)...", command=lambda: self.abrir_painel("notificacoes"))
+        m.add_command(label="Abrir a central...", command=self.abrir_painel)
+        m.add_command(label="Editar aparência...", command=self.abrir_editor)
         m.add_separator()
         m.add_command(label="Sair", command=self.sair)
         p = cursor_pos()
@@ -2051,7 +2091,7 @@ class Pet:
     # ---------- sumir por um tempo ----------
     @property
     def oculto(self):
-        return time.monotonic() < self.oculto_ate
+        return time.monotonic() < self.oculto_ate or bool(self.gamer)
 
     def sumir(self, minutos=None):
         """Some da tela por alguns minutos (None = até chamar de volta)."""
@@ -2066,8 +2106,9 @@ class Pet:
         self.atualizar_dica()
         self.hello()
 
-    def aparecer(self):
+    def aparecer(self, fala=None):
         self.oculto_ate = 0.0
+        self.gamer = None
         self.fullscreen = False
         self.atualizar_dica()
         self.hello()
@@ -2079,9 +2120,11 @@ class Pet:
             self.y = -H * self.S * 2
             self.vx = self.vy = 0.0
             self.landed_hard_said = True
-            self.say(random.choice(["Voltei! Sentiu saudade?", "Tcharam! Apareci!", "Cheguei de novo!"]))
+            self.say(fala or random.choice(["Voltei! Sentiu saudade?", "Tcharam! Apareci!", "Cheguei de novo!"]))
 
     def minutos_oculto(self):
+        if self.gamer and time.monotonic() >= self.oculto_ate:
+            return None
         resta = self.oculto_ate - time.monotonic()
         return None if resta > 10 ** 8 else max(1, int(resta / 60 + 0.99))
 
@@ -2134,6 +2177,123 @@ class Pet:
             self.say(random.choice(["Tá bom, fico quietinho aqui.", "Modo estátua ativado!", "Paradinho. Prometo."]))
         elif self.present:
             self.say(random.choice(["Ebaaa, liberdade!", "Posso andar de novo!"]))
+
+    # ================= COMPANION (plugins e integrações) =================
+    def iniciar_companion(self):
+        if companion is None:
+            log_erro("integrações não carregaram:\n" + _ERRO_COMPANION)
+            return
+        try:
+            self.companion = companion.Companion(self, carregar_config, salvar_config, AQUI, log=log_erro,
+                                                 bipe=lambda prio: user32.MessageBeep(0x30 if prio <= 1 else 0x40))
+        except Exception:
+            self.companion = None
+            log_erro("integrações não iniciaram:\n" + traceback.format_exc())
+
+    def jira_ligado(self):
+        return not self.companion or self.companion.config.plugin_ativo("jira") and self.companion.config.g("ligado")
+
+    def ocioso_seg(self):
+        return last_input()[1]
+
+    def aviso_companion(self, texto, prioridade=3, duracao=7.0, animar=True):
+        """Aviso vindo de uma integração. Modo silencioso: só os críticos. Escondido: só no histórico."""
+        if self.oculto or (self.muted.get() and prioridade > 1):
+            return
+        if self.present and not self.esconde and not self.hidden:
+            self.bubble = (texto, time.monotonic() + max(3.0, duracao), 330 if len(texto) > 40 else 240)
+            if animar and prioridade <= 2 and self.on_ground and self.vy == 0 and not self.dragging:
+                self.vy = -380 if prioridade == 1 else -260
+        else:
+            self.add(Toast(self, texto, life=max(3.0, duracao)))
+
+    CALMOS = {"sc_andar", "sc_parado", "sc_sentar", "sc_olhar", "sc_pensar", "sc_perseguir", "walk_to"}
+
+    def musica_dancar(self, ligar, intensidade="normal", estilo="variado", so_ativo=False, legenda=None):
+        if not ligar:
+            self.musica = None
+            return
+        novo = self.musica is None
+        self.musica = {"intensidade": intensidade, "estilo": estilo, "so_ativo": so_ativo}
+        if legenda and self.present and not self.oculto and not self.esconde:
+            self.say(legenda, 3.5)
+        # se ele só estava andando à toa, começa a dançar já
+        nome = getattr(self.script, "__name__", "") if self.script else ""
+        if novo and nome in self.CALMOS and self.on_ground and not self.dragging and self.pode_dancar():
+            self.script = None
+            self.pose_reset()
+
+    def pode_dancar(self):
+        if not self.musica or not self.present or self.oculto or self.esconde or self.sleeping or self.dragging:
+            return False
+        return not (self.musica.get("so_ativo") and last_input()[1] > 60)
+
+    def sc_dancar_musica(self):
+        """Dança enquanto a música toca (detecção de estado, sem sincronizar com o áudio)."""
+        estilos = ["pulinhos", "bracinhos", "giro"]
+        t, fim, passo = 0.0, rnd(18, 28), 0
+        while t < fim and self.pode_dancar():
+            m = self.musica or {}  # lido a cada quadro: mudar intensidade/estilo vale na hora
+            k = {"suave": 0.6, "normal": 1.0, "animada": 1.45}.get(m.get("intensidade"), 1.0)
+            estilo = m.get("estilo", "variado")
+            atual = estilo if estilo in estilos else estilos[int(t / 4) % 3]
+            t += self.dt
+            if atual == "pulinhos":
+                self.yoff = -abs(math.sin(t * 7 * k)) * self.S * 1.6 * k
+                self.arm = "up" if math.sin(t * 7 * k) > 0.6 else "down"
+            elif atual == "bracinhos":
+                fase = int(t * 3.2 * k)
+                self.arm = "up" if fase % 2 else "down"
+                self.facing = 1 if (fase // 2) % 2 else -1
+                self.yoff = -abs(math.sin(t * 6.4 * k)) * self.S * 0.6
+            else:  # giro
+                fase = int(t * 4 * k)
+                self.facing = 1 if fase % 2 else -1
+                self.yoff = -abs(math.sin(t * 8 * k)) * self.S * 0.9
+                self.arm = "up" if fase % 4 == 0 else "down"
+            self.eyes = "happy"
+            if int(t * 1.6 * k) != passo:
+                passo = int(t * 1.6 * k)
+                x, y = self.pt(rnd(2, 14), apc.topo(self.ap) - 1)
+                self.add(FloatText(x, y, random.choice(["♪", "♫", "♬"]), color=random.choice(CONFETE), size=13,
+                                   vy=-32, life=1.1, bold=False))
+            yield
+        self.yoff = 0.0
+        self.arm = "down"
+        self.eyes = "normal"
+
+    def modo_gamer(self, ligar, motivo=""):
+        if ligar:
+            if self.gamer:
+                self.gamer = motivo or self.gamer
+                return
+            if self.present and not self.oculto:
+                self.puff(self.cx, self.y + H * self.S / 2, 18)
+            for v in list(self.visitantes.values()):  # visitas voltam pra casa
+                v.saindo = True
+                self.visitante_saiu(v, self.lado_para(v.dono) if v.dono in self.vivos() else 1)
+            self.gamer = motivo or "jogo"
+            self.bubble = None
+            self.fullscreen = True
+            self.atualizar_dica()
+            self.hello()
+        elif self.gamer:
+            self.gamer = None
+            if time.monotonic() < self.oculto_ate:  # também estava escondido por tempo: continua
+                return
+            self.aparecer(random.choice(["GG! Ganhou?", "Acabou a partida? Voltei!", "E aí, venceu?"]))
+
+    def comemorar(self):
+        if self.present and not self.oculto and not self.script:
+            self.run(self.sc_dancinha())
+
+    def jira_desconectar_tudo(self):
+        """Usado na Central (Privacidade): apaga o token do Jira e a configuração dele."""
+        try:
+            jb.apagar_token()
+        except Exception:
+            pass
+        self.salvou_jira(None)
 
     # ================= JIRA =================
     def jira_iniciar(self):
@@ -2307,14 +2467,16 @@ class Pet:
             dbg("bandeja falhou", traceback.format_exc())
 
     def dica_bandeja(self):
-        if self.oculto:
+        if self.gamer:
+            estado = "modo gamer"
+        elif self.oculto:
             m = self.minutos_oculto()
             estado = f"escondido por mais {m} min" if m else "escondido"
         elif self.present:
             estado = "em casa"
         else:
             estado = f"passeando no PC do {self.onde_esta()}" if self.onde_esta() else "passeando"
-        return f"{self.nome} ({estado})\nClique: configurações · Botão direito: menu"
+        return f"{self.nome} ({estado})\nClique: central · Botão direito: menu"
 
     def atualizar_dica(self):
         if getattr(self, "bandeja", None):
@@ -2404,6 +2566,11 @@ class Pet:
 
     def sair(self):
         self.say("Tchau!")
+        if self.companion:
+            try:
+                self.companion.encerrar()
+            except Exception:
+                dbg("companion encerrar", traceback.format_exc())
         # visitas voltam pra casa antes de fechar
         for v in list(self.visitantes.values()):
             v.saindo = True
@@ -2441,11 +2608,17 @@ class Pet:
         dt = self.dt
         self.sense(now)
         self.net_tick(now)
-        self.jira_tick(now)
-        if self.oculto_ate:
+        if self.jira_ligado():
+            self.jira_tick(now)
+        if self.companion:
+            try:
+                self.companion.bombear()
+            except Exception:
+                dbg("companion", traceback.format_exc())
+        if self.oculto_ate or self.gamer:
             if not self.oculto:  # acabou o tempo
                 self.aparecer()
-            else:  # sumido: fica congelado e a tela deixa os cliques passarem
+            else:  # sumido (ou jogando): fica congelado e a tela deixa os cliques passarem
                 self.fullscreen = True
                 self.effects, self.pending = [], []
                 self.set_clickthrough(True)
@@ -2464,7 +2637,9 @@ class Pet:
         if self.present and not self.dragging and not self.flying:
             R = H * self.S / 2
             maxx = self.sw - W * self.S
-            if not self.on_ground or self.vy < 0:
+            # vy != 0 (e não só < 0): se ele parou a menos de 0,5 px do chão ainda descendo (ex.: de paraquedas),
+            # o próximo passo completa a aterrissagem; antes ele ficava preso com vy > 0 e o cérebro não agia mais
+            if not self.on_ground or self.vy != 0:
                 self.air_top = min(self.air_top, self.y)
                 if (not self.paraquedas and not self.carro and self.vy > 0
                         and self.gy - self.y > max(220, self.sh * 0.28)):
@@ -2575,7 +2750,9 @@ class Pet:
         if (self.present and not self.script and not self.dragging and self.on_ground
                 and self.vy == 0 and not self.rolando):
             if -2 <= self.x <= self.sw - W * self.S + 2:
-                if self.parado.get():
+                if self.musica and self.pode_dancar() and (self.parado.get() or random.random() < 0.85):
+                    self.script = self.sc_dancar_musica()
+                elif self.parado.get():
                     self.facing = 1 if cursor_pos()[0] > self.cx else -1  # só acompanha o mouse com o olhar
                 else:
                     self.brain(now)
