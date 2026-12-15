@@ -192,10 +192,61 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
-def cursor_pos():
+# Canto superior esquerdo da área de trabalho virtual (a soma de todos os monitores). A janela do bichinho
+# cobre essa área inteira e as coordenadas internas (x, y do bichinho, efeitos) são relativas a este canto.
+ORIGEM = [0, 0]
+
+
+def cursor_tela():
+    """Posição do mouse em coordenadas de tela (para abrir menus e janelas)."""
     p = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(p))
     return p.x, p.y
+
+
+def cursor_pos():
+    """Posição do mouse nas coordenadas do bichinho (relativas à área virtual)."""
+    x, y = cursor_tela()
+    return x - ORIGEM[0], y - ORIGEM[1]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+user32.MonitorFromWindow.restype = wintypes.HANDLE
+_ENUM_MON = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                               wintypes.LPARAM)
+
+
+def _ret(r):
+    return r.left, r.top, r.right, r.bottom
+
+
+def info_monitor(h):
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    if h and user32.GetMonitorInfoW(h, ctypes.byref(mi)):
+        return _ret(mi.rcMonitor), _ret(mi.rcWork), bool(mi.dwFlags & 1)
+    return None
+
+
+def monitores():
+    """[(limites, área útil sem a barra de tarefas, é o principal)] em coordenadas de tela."""
+    lista = []
+
+    def cb(h, _hdc, _r, _lp):
+        i = info_monitor(h)
+        if i:
+            lista.append(i)
+        return True
+    user32.EnumDisplayMonitors(None, None, _ENUM_MON(cb), 0)
+    if not lista:  # não deveria acontecer; volta ao jeito antigo (só o principal)
+        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        lista.append(((0, 0, sw, sh), work_area(), True))
+    return lista
 
 
 def last_input():
@@ -235,8 +286,9 @@ def foreground_info(own_hwnd):
         kernel32.CloseHandle(h)
     r = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
-    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    full = (r.left <= 0 and r.top <= 0 and r.right >= sw and r.bottom >= sh
+    mon = info_monitor(user32.MonitorFromWindow(hwnd, 2))  # 2 = o monitor mais próximo
+    ml, mt, mr, mb = mon[0] if mon else (0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+    full = (r.left <= ml and r.top <= mt and r.right >= mr and r.bottom >= mb
             and cls.value not in ("Progman", "WorkerW", "Shell_TrayWnd"))
     return exe, title, full
 
@@ -524,15 +576,16 @@ class Banner:
     """Aviso grande no topo da tela (esconde-esconde, festa geral)."""
     layer = 1
 
-    def __init__(s, sw, texto, life=6.0, cor="#5B4B8A"):
-        s.sw, s.texto, s.life, s.cor = sw, texto, life, cor
+    def __init__(s, pos, texto, life=6.0, cor="#5B4B8A"):
+        s.pos, s.texto, s.life, s.cor = pos, texto, life, cor  # pos = (centro x, topo) do monitor principal
 
     def update(s, dt, w):
         s.life -= dt
         return s.life > 0
 
     def draw(s, cv):
-        _caixa_texto(cv, s.sw / 2, 60, s.texto, "n", fonte=("Segoe UI", 13, "bold"), cor=s.cor, largura=600)
+        _caixa_texto(cv, s.pos[0], s.pos[1] + 60, s.texto, "n", fonte=("Segoe UI", 13, "bold"), cor=s.cor,
+                     largura=600)
 
 
 class Toast:
@@ -549,7 +602,8 @@ class Toast:
     def draw(s, cv):
         toasts = [e for e in s.pet.effects if isinstance(e, Toast)]
         k = toasts.index(s) if s in toasts else 0
-        x, y = s.pet.sw - 20, s.pet.ground - 60 - k * 52
+        p = s.pet.prim
+        x, y = p["x1"] - 20, p["chao"] - 60 - k * 52
         _caixa_texto(cv, x, y, s.texto, "se", largura=280)
 
 
@@ -670,7 +724,7 @@ class Visitante:
 
     @property
     def gy(s):
-        return s.w.ground - H * s.S
+        return s.w.chao_em(s.cx) - H * s.S
 
     @property
     def on_ground(s):
@@ -697,7 +751,7 @@ class Visitante:
 
     def hit(s, p, margin=6):
         x, y = p
-        if s.clip_chao and y > s.w.ground:
+        if s.clip_chao and y > s.w.chao_em(s.cx):
             return False
         top = s.y + s.yoff + apc.topo(s.ap) * s.S - margin
         return (s.x - margin <= x <= s.x + W * s.S + margin
@@ -735,6 +789,9 @@ class Visitante:
             s.vy += 1500 * dt
             s.x += s.vx * dt
             s.y += s.vy * dt
+            teto = w.tela_em(s.cx)["teto"]
+            if s.y < teto and s.vy < 0:  # bate no topo da tela
+                s.y, s.vy = teto, -s.vy * 0.35
             if s.y >= s.gy:
                 s.y = s.gy
                 if s.vy > 750:
@@ -848,7 +905,7 @@ class Visitante:
         while b in w.bolas and t < 6:
             t += w.dt
             alvo = b.x - W * s.S / 2 - s.facing * W * s.S * 0.4
-            if abs(alvo - s.x) < 6 and b.y > w.ground - b.r * 3:
+            if abs(alvo - s.x) < 6 and b.y > w.chao_em(b.x) - b.r * 3:
                 break
             s.facing = 1 if b.x > s.cx else -1
             s.walking = True
@@ -899,7 +956,7 @@ class Visitante:
             if time.monotonic() > dica:
                 dica = time.monotonic() + rnd(15, 22)
                 hx = max(30, min(w.sw - 30, s.cx))
-                hy = max(20, min(w.ground - 10, s.y + (H * S if lugar == "topo" else 0)))
+                hy = max(20, min(w.chao_em(s.cx) - 10, s.y + (H * S if lugar == "topo" else 0)))
                 w.add(FloatText(hx, hy, "hihi", color="#9C8FC4", size=8, vy=-10, life=1.2, bold=False))
             yield
         if s.esconde:  # ninguém achou
@@ -927,7 +984,7 @@ class Visitante:
         ex, ey = s.pt(8, 4)
         lx = ((1 if mx > ex else -1) * s.facing) if abs(mx - ex) > 40 else 0
         ly = -1 if my < ey - 150 else 0
-        rect = rect_desenho(cv, s.x, s.y, s.yoff, S, s.ang, s.w.ground if s.clip_chao else None)
+        rect = rect_desenho(cv, s.x, s.y, s.yoff, S, s.ang, s.w.chao_em(s.cx) if s.clip_chao else None)
         apc.desenhar(rect, s.x, s.y, S, s.ap, facing=s.facing, yoff=s.yoff, sit=s.sit,
                      walk_phase=int(now * 9) % 2 if s.walking else None,
                      eyes="big" if s.dragging else s.eyes, arm=s.arm, acc=s.acc, look=(lx, ly),
@@ -1039,7 +1096,7 @@ class Net:
 class Pet:
     def __init__(self, root):
         self.root = root
-        self.sw, self.sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        self.atualizar_monitores()
         self.dpi = 96
         try:
             self.dpi = user32.GetDpiForSystem()
@@ -1052,7 +1109,7 @@ class Pet:
         self.S = max(2, round(self.escala * self.dpi / 96))
 
         root.overrideredirect(True)
-        root.geometry(f"{self.sw}x{self.sh}+0+0")
+        root.geometry(self.geometria())
         root.attributes("-topmost", True)
         root.attributes("-transparentcolor", TRANSP)
         root.configure(bg=TRANSP)
@@ -1066,8 +1123,7 @@ class Pet:
         self._clickthrough = True
 
         # estado físico
-        self.ground = work_area()[3]
-        self.x = rnd(self.sw * 0.2, self.sw * 0.8)
+        self.x = rnd(self.prim["x0"] + 40, self.prim["x1"] - 40 - W * self.S)  # nasce no monitor principal
         self.y = -H * self.S * 2
         self.vx = self.vy = 0.0
         self.facing = 1
@@ -1189,7 +1245,8 @@ class Pet:
         m = self.envelope("hello", porta=self.net.porta, ordem=self.ordem, pet=self.present,
                           gen=self.pet_gen, idle=round(last_input()[1]), q=pergunta,
                           pnome=self.nome, aceita=self.visitas_ok.get() and not self.oculto, fora=self.onde,
-                          visitas=(list(self.visitantes) + list(self.vis_transit))[:20])
+                          visitas=(list(self.visitantes) + list(self.vis_transit))[:20],
+                          telas=[[t["x0"], t["teto"], t["x1"], t["fundo"]] for t in self.telas][:6])
         if addr:
             self.net.send(m, addr)
             return
@@ -1227,6 +1284,39 @@ class Pet:
 
     def tem_vizinho(self):
         return self.vizinhos()[1] is not None
+
+    @staticmethod
+    def telas_validas(v):
+        """Monitores que outro PC anunciou: até 6 retângulos [x0, y0, x1, y1] com números razoáveis."""
+        if not isinstance(v, list):
+            return None
+        saida = []
+        for r in v[:6]:
+            if (isinstance(r, list) and len(r) == 4 and all(isinstance(n, (int, float)) for n in r)
+                    and all(abs(n) < 100000 for n in r) and r[2] > r[0] and r[3] > r[1]):
+                saida.append([float(n) for n in r])
+        return saida or None
+
+    def mapa_rede(self):
+        """PCs da rede na ordem das telas (esquerda → direita), para o mapa da Central."""
+        vivos = self.vivos()
+
+        def pn(pid):
+            return self.nome if pid == self.id else vivos.get(pid, {}).get("pnome", "bichinho")
+        saida = []
+        for pid in self.anel():
+            if pid == self.id:
+                saida.append({"id": pid, "eu": True, "nome": self.nome_pc, "pnome": self.nome,
+                              "em_casa": self.present, "escondido": self.oculto,
+                              "telas": [[t["x0"], t["teto"], t["x1"], t["fundo"]] for t in self.telas],
+                              "visitas": [pn(d) for d in self.visitantes],
+                              "aceita": self.visitas_ok.get() and not self.oculto})
+            else:
+                p = vivos[pid]
+                saida.append({"id": pid, "eu": False, "nome": p["nome"], "pnome": p["pnome"], "em_casa": p["pet"],
+                              "escondido": False, "telas": p.get("telas") or [[0, 0, 1920, 1080]],
+                              "visitas": [pn(d) for d in p["visitas"]], "aceita": p["aceita"]})
+        return saida
 
     def nome_de(self, pid):
         if pid == self.id:
@@ -1352,7 +1442,8 @@ class Pet:
                                "pet": bool(m.get("pet")), "gen": gen, "idle": float(m.get("idle", 0)),
                                "last": now, "pnome": self.texto_limpo(m.get("pnome"), 20) or "bichinho",
                                "aceita": m.get("aceita", True) is not False,
-                               "visitas": {x for x in vis if isinstance(x, str)}}
+                               "visitas": {x for x in vis if isinstance(x, str)},
+                               "telas": self.telas_validas(m.get("telas"))}
             if novo:
                 dbg("conheceu", nome)
                 if self.present and not self.transit:
@@ -1538,7 +1629,7 @@ class Pet:
         if not silencioso:
             fx = 70 if lado < 0 else self.sw - 70
             seta = "←" if lado < 0 else "→"
-            self.add(FloatText(fx, self.ground - 70, f"{seta} PC do {viz['nome']}", color="#555555",
+            self.add(FloatText(fx, self.chao_em(fx) - 70, f"{seta} PC do {viz['nome']}", color="#555555",
                                size=10, vy=-12, life=2.2))
         self.hello()
 
@@ -1643,11 +1734,53 @@ class Pet:
         salvar_config(cfg)
         self.hello()
 
+    # ---------- monitores ----------
+    def atualizar_monitores(self):
+        """Lê os monitores. Devolve True se a área mudou desde a última leitura."""
+        mons = monitores()
+        x0 = min(m[0][0] for m in mons)
+        y0 = min(m[0][1] for m in mons)
+        x1 = max(m[0][2] for m in mons)
+        y1 = max(m[0][3] for m in mons)
+        telas = sorted(({"x0": b[0] - x0, "x1": b[2] - x0, "teto": b[1] - y0, "fundo": b[3] - y0,
+                         "chao": u[3] - y0, "principal": p} for b, u, p in mons), key=lambda t: t["x0"])
+        antes = (tuple(ORIGEM), getattr(self, "sw", None), getattr(self, "sh", None), getattr(self, "telas", None))
+        ORIGEM[:] = [x0, y0]
+        self.sw, self.sh = x1 - x0, y1 - y0
+        self.telas = telas
+        self.prim = next((t for t in telas if t["principal"]), telas[0])
+        return antes != (tuple(ORIGEM), self.sw, self.sh, telas)
+
+    def geometria(self):
+        return f"{self.sw}x{self.sh}+{ORIGEM[0]}+{ORIGEM[1]}"
+
+    def tela_em(self, x):
+        """O monitor na posição x (se houver dois um em cima do outro, o de baixo)."""
+        melhor = None
+        for t in self.telas:
+            if t["x0"] <= x < t["x1"] and (melhor is None or t["chao"] > melhor["chao"]):
+                melhor = t
+        if melhor:
+            return melhor
+        return min(self.telas, key=lambda t: min(abs(x - t["x0"]), abs(x - t["x1"])))
+
+    def chao_em(self, x):
+        return self.tela_em(x)["chao"]
+
+    @property
+    def ground(self):
+        """Chão (topo da barra de tarefas) do monitor onde o bichinho está."""
+        return self.chao_em(self.x + W * self.S / 2)
+
+    def topo_principal(self):
+        p = self.prim
+        return (p["x0"] + p["x1"]) / 2, p["teto"]
+
     def casa_pos(self):
         s = self.S / 4
         w, h = 34 * s, 30 * s
-        x = self.sw - w - 18
-        y = self.ground - h - 2
+        x = self.prim["x1"] - w - 18
+        y = self.prim["chao"] - h - 2
         return x, y, w, h
 
     def hit_casa(self, p):
@@ -1956,7 +2089,7 @@ class Pet:
                     m.insert_separator(1)
                     user32.SetForegroundWindow(self.hwnd)
                     try:
-                        m.tk_popup(p[0], p[1])
+                        m.tk_popup(*cursor_tela())
                     finally:
                         m.grab_release()
                     return
@@ -2019,6 +2152,8 @@ class Pet:
         m.add_cascade(label=f"Visitas ({len(self.visitantes)})" if self.visitantes else "Visitas",
                       menu=self.menu_visitas(m))
         m.add_cascade(label="Brincadeiras em rede", menu=self.menu_brincadeiras(m))
+        if self.net and self.vivos():
+            m.add_command(label=f"Mapa da rede ({len(self.vivos()) + 1} PCs)...", command=lambda: self.abrir_painel("rede"))
         if self.jira_ligado():
             m.add_cascade(label="Jira - minhas tarefas", menu=self.menu_jira(m))
         m.add_separator()
@@ -2043,7 +2178,7 @@ class Pet:
         p = cursor_pos()
         user32.SetForegroundWindow(self.hwnd)  # pro menu fechar ao clicar fora (vindo da bandeja)
         try:
-            m.tk_popup(p[0], p[1])
+            m.tk_popup(*cursor_tela())
         finally:
             m.grab_release()
 
@@ -2207,7 +2342,7 @@ class Pet:
         else:
             self.add(Toast(self, texto, life=max(3.0, duracao)))
 
-    CALMOS = {"sc_andar", "sc_parado", "sc_sentar", "sc_olhar", "sc_pensar", "sc_perseguir", "walk_to"}
+    CALMOS = {"sc_andar", "sc_parado", "sc_sentar", "sc_olhar", "sc_pensar", "sc_perseguir", "walk_to", "sc_dormir"}
 
     def musica_dancar(self, ligar, intensidade="normal", estilo="variado", so_ativo=False, legenda=None):
         if not ligar:
@@ -2224,7 +2359,7 @@ class Pet:
             self.pose_reset()
 
     def pode_dancar(self):
-        if not self.musica or not self.present or self.oculto or self.esconde or self.sleeping or self.dragging:
+        if not self.musica or not self.present or self.oculto or self.esconde or self.dragging:
             return False
         return not (self.musica.get("so_ativo") and last_input()[1] > 60)
 
@@ -2666,8 +2801,13 @@ class Pet:
                 if sozinho and (self.x < 0 or self.x > maxx):
                     self.x = max(0, min(maxx, self.x))
                     self.vx *= -0.5
-                if self.y < -H * self.S * 3 and self.vy < 0:
-                    self.vy = 0
+                teto = self.tela_em(self.cx)["teto"]
+                if self.y < teto and self.vy < 0:  # bate no topo da tela e volta
+                    self.y = teto
+                    self.vy = -self.vy * 0.35
+                    if abs(self.vy) > 250:
+                        self.add(Particle(self.cx, teto + 2, rnd(-40, 40), rnd(10, 40), 0.4, "#FFFFFF",
+                                          size=self.S, oval=True))
                 if self.y >= self.gy:
                     self.y = self.gy
                     if self.paraquedas:
@@ -2750,7 +2890,7 @@ class Pet:
         if (self.present and not self.script and not self.dragging and self.on_ground
                 and self.vy == 0 and not self.rolando):
             if -2 <= self.x <= self.sw - W * self.S + 2:
-                if self.musica and self.pode_dancar() and (self.parado.get() or random.random() < 0.85):
+                if self.musica and self.pode_dancar() and (self.parado.get() or last_input()[1] > 60 or random.random() < 0.85):
                     self.script = self.sc_dancar_musica()
                 elif self.parado.get():
                     self.facing = 1 if cursor_pos()[0] > self.cx else -1  # só acompanha o mouse com o olhar
@@ -2872,7 +3012,10 @@ class Pet:
         # horário e manutenção
         if now > self.next_misc:
             self.next_misc = now + 20
-            self.ground = work_area()[3]
+            if self.atualizar_monitores():  # ligou/desligou/mudou monitor ou a barra de tarefas
+                self.root.geometry(self.geometria())
+                self.cv.configure(width=self.sw, height=self.sh)
+                self.x = max(0, min(self.sw - W * self.S, self.x))
             user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_FLAGS)
             self.comentar_horario()
             self.atualizar_dica()
@@ -3131,7 +3274,10 @@ class Pet:
         e.bind("<Return>", ok)
         e.bind("<Escape>", lambda *_: w.destroy())
         w.update_idletasks()
-        w.geometry(f"+{(self.sw - w.winfo_reqwidth()) // 2}+{(self.sh - w.winfo_reqheight()) // 3}")
+        p = self.prim
+        cx = ORIGEM[0] + (p["x0"] + p["x1"] - w.winfo_reqwidth()) // 2
+        cy = ORIGEM[1] + p["teto"] + (p["fundo"] - p["teto"] - w.winfo_reqheight()) // 3
+        w.geometry(f"+{int(cx)}+{int(cy)}")
         w.lift()
         e.focus_force()
 
@@ -3206,7 +3352,7 @@ class Pet:
             b.vy += 1400 * dt
             b.x += b.vx * dt
             b.y += b.vy * dt
-            chao = self.ground - b.r
+            chao = self.chao_em(b.x) - b.r
             if b.y >= chao:
                 b.y = chao
                 b.vy = -b.vy * 0.62 if abs(b.vy) > 90 else 0.0
@@ -3248,7 +3394,7 @@ class Pet:
         while b in self.bolas and t < 6:
             t += self.dt
             alvo = b.x - W * self.S / 2 - self.facing * W * self.S * 0.4
-            if abs(alvo - self.x) < 6 and b.y > self.ground - b.r * 3:
+            if abs(alvo - self.x) < 6 and b.y > self.chao_em(b.x) - b.r * 3:
                 break
             self.facing = 1 if b.x > self.cx else -1
             self.walking = True
@@ -3297,7 +3443,7 @@ class Pet:
             self.enviar_pet(dict(p, id=alvo), self.lado_para(alvo), "esconde", rodada=rodada, silencioso=True)
 
     def on_esconde_comeco(self, por, pnome):
-        self.add(Banner(self.sw, f"Esconde-esconde! ({por} começou)\nO {pnome} se escondeu em algum PC... achem ele!",
+        self.add(Banner(self.topo_principal(), f"Esconde-esconde! ({por} começou)\nO {pnome} se escondeu em algum PC... achem ele!",
                         life=7))
 
     def sc_escondido(self, rodada):
@@ -3366,9 +3512,9 @@ class Pet:
             cfg = carregar_config()
             cfg["placar"] = self.placar
             salvar_config(cfg)
-            self.add(Banner(self.sw, f"{achou} achou o {pnome} em {segs}s!", life=6, cor="#2E7D32"))
+            self.add(Banner(self.topo_principal(), f"{achou} achou o {pnome} em {segs}s!", life=6, cor="#2E7D32"))
         else:
-            self.add(Banner(self.sw, f"Ninguém achou o {pnome}! Ele venceu dessa vez.", life=6))
+            self.add(Banner(self.topo_principal(), f"Ninguém achou o {pnome}! Ele venceu dessa vez.", life=6))
 
     def sair_esconderijo(self, fala):
         self.esconde = None
@@ -3396,7 +3542,7 @@ class Pet:
         for _ in range(170):
             self.add(Particle(rnd(0, self.sw), rnd(-300, 0), rnd(-40, 40), rnd(20, 90), rnd(3.0, 5.0),
                               random.choice(CONFETE), size=self.S * rnd(0.8, 1.4), grav=45, shrink=False))
-        self.add(Banner(self.sw, f"FESTA! Cortesia do {por}", life=4, cor="#C2185B"))
+        self.add(Banner(self.topo_principal(), f"FESTA! Cortesia do {por}", life=4, cor="#C2185B"))
         if self.present and not self.esconde:
             self.run(self.sc_festa())
 
@@ -3425,7 +3571,7 @@ class Pet:
             px, py = self.pt(W / 2, apc.topo(self.ap))
         else:
             self.add(Toast(self, f"{de} {texto}", life=7))
-            px, py = self.sw - 80, self.ground - 40
+            px, py = self.prim["x1"] - 80, self.prim["chao"] - 40
         if tipo == "coracao":
             for i in range(6):
                 self.add(FloatText(px + rnd(-30, 30), py - rnd(0, 20), "❤", color=random.choice(["#FF4D79", "#FF8FAB"]),
@@ -3541,7 +3687,7 @@ class Pet:
         self.net.send(msg, viz["addr"])
         fx = 80 if lado < 0 else self.sw - 80
         txt = f"{v.nome} voltou pra casa" if viz["id"] == v.dono else f"{v.nome} → PC do {viz['nome']}"
-        self.add(FloatText(fx, self.ground - 70, txt, color="#555555", size=9, vy=-12, life=2.2))
+        self.add(FloatText(fx, self.chao_em(fx) - 70, txt, color="#555555", size=9, vy=-12, life=2.2))
         dbg("visita saiu:", v.nome, "->", viz["nome"])
         self.hello()
 
@@ -3911,10 +4057,13 @@ class Pet:
         yield from self.wait(1.0)
         self.facing = lado
         self.walking = True
+        # com vários monitores o caminho até a borda pode ser longo: aperta o passo para chegar em ~9 s
+        falta = (self.sw - self.x) if lado > 0 else (self.x + W * self.S)
+        veloc = max(120.0, falta / 9.0)
         t = 0.0
         while t < 40:
             t += self.dt
-            self.x += lado * 120 * self.dt
+            self.x += lado * veloc * self.dt
             if not self.vizinhos_visita()[0 if lado < 0 else 1]:  # o vizinho sumiu no meio do caminho
                 break
             yield

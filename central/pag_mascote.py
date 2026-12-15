@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import base as b
+from .mapa import MapaRede
 
 
 class Mascote(b.Pagina):
@@ -68,6 +69,12 @@ class Rede(b.Pagina):
         b.titulo(f, "Rede e amigos", "Bichinhos de outros PCs da mesma rede local.")
         s.l_rede = ttk.Label(f, text="", style="P.TLabel", wraplength=560, justify="left")
         s.l_rede.pack(anchor="w", pady=(4, 0))
+        s.caixa_mapa = ttk.Frame(f, style="P.TFrame")
+        b.secao(s.caixa_mapa, "Mapa da rede")
+        s.mapa = MapaRede(s.caixa_mapa, p)
+        s.mapa.pack(anchor="w")
+        b.dica(s.caixa_mapa, "Na ordem das telas: andando pra um lado o bichinho passa para o PC vizinho, e o "
+                             "último e o primeiro se ligam. Clique num PC para levar o seu ou convidar o dele.", 0)
         s.ordem = ttk.Frame(f, style="P.TFrame")
         s.ordem.pack(anchor="w", pady=(6, 0))
         ttk.Button(s.ordem, text="◀ Mover meu PC pra esquerda", command=lambda: p.mover_posicao(-1)).pack(side="left")
@@ -84,7 +91,7 @@ class Rede(b.Pagina):
         b.dica(f, "Recados e esconde-esconde ficam no menu do botão direito → Brincadeiras em rede.", 0)
         b.secao(f, "O que vai pela rede")
         b.dica(f, "Só o estado dos bichinhos (posição, nome, aparência, visitas, brincadeiras, recados), o nome do "
-                  "PC e há quanto tempo ele está ocioso. Nada das integrações (e-mails, Jira, música) vai para a rede.",
+                  "PC, o formato dos monitores (para o mapa) e há quanto tempo ele está ocioso. Nada das integrações (e-mails, Jira, música) vai para a rede.",
                0)
 
     def atualizar(s):
@@ -92,18 +99,18 @@ class Rede(b.Pagina):
         if not p.net:
             txt = "Rede desligada (a porta UDP está ocupada ou bloqueada)."
         else:
-            anel = p.anel()
-            nomes = []
-            for i, pid in enumerate(anel, 1):
-                eu = pid == p.id
-                pn = p.nome if eu else p.peers[pid].get("pnome", "?")
-                nomes.append(f"{i}. {p.nome_de(pid)}{' (você)' if eu else ''} — {pn}")
-            txt = (f"Este PC: {p.nome_pc}  ·  porta UDP {p.net.porta}\n"
-                   + ("PCs da esquerda pra direita:\n   " + "\n   ".join(nomes) if len(anel) > 1
-                      else "Nenhum outro PC encontrado ainda."))
+            n = len(p.anel())
+            telas = len(p.telas)
+            txt = (f"Este PC: {p.nome_pc}  ·  porta UDP {p.net.porta}"
+                   + (f"  ·  {telas} monitores (o bichinho anda por todos)" if telas > 1 else "") + "\n"
+                   + (f"{n} PCs conectados." if n > 1 else
+                      "Nenhum outro PC encontrado ainda. O mapa aparece quando outro PC com o Mochi entrar na rede."))
         s.l_rede.configure(text=txt)
         if p.net and len(p.anel()) > 1:
-            if not s.ordem.winfo_ismapped():
-                s.ordem.pack(anchor="w", pady=(6, 0), after=s.l_rede)
+            if not s.caixa_mapa.winfo_ismapped():
+                s.caixa_mapa.pack(anchor="w", fill="x", after=s.l_rede)
+                s.ordem.pack(anchor="w", pady=(6, 0), after=s.caixa_mapa)
+            s.mapa.atualizar()
         else:
+            s.caixa_mapa.pack_forget()
             s.ordem.pack_forget()

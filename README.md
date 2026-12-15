@@ -39,7 +39,7 @@
 <td width="50%" valign="top">
 
 ### 🐾 Vive na sua tela
-Anda, senta, dança, dorme quando você some e acorda quando você volta. Dá pra pegar, arrastar e **arremessar**: ele sai rolando, fica tonto e, se cair de muito alto, **abre um paraquedas**.
+Anda, senta, dança, dorme quando você some e acorda quando você volta. Dá pra pegar, arrastar e **arremessar**: ele bate nas bordas da tela, sai rolando, fica tonto e, se cair de muito alto, **abre um paraquedas**. Com **mais de um monitor** ele anda por todos, pisando na barra de tarefas de cada um.
 
 </td>
 <td width="50%" valign="top">
@@ -200,7 +200,9 @@ A prévia é animada e os olhinhos seguem o mouse. **Surpresa!** sorteia um visu
 
 ## 🌐 Vários PCs na rede
 
-Instale em cada PC e abra. Os PCs da mesma rede **se acham sozinhos**, e cada um tem o **seu próprio bichinho**. As telas formam um círculo da esquerda para a direita (a ordem dá pra mudar em **Rede**).
+Instale em cada PC e abra. Os PCs da mesma rede **se acham sozinhos**, e cada um tem o **seu próprio bichinho**. As telas formam um círculo da esquerda para a direita (a ordem dá pra mudar na Central, em **Rede e amigos**). Com vários monitores, o PC vizinho fica depois da borda do último monitor.
+
+Com mais de um PC conectado, a página **Rede e amigos** mostra o **mapa da rede**: cada PC na ordem das telas, com os monitores dele, quem está em casa e quem está visitando quem. Clique num PC para levar o seu bichinho ou convidar o dele.
 
 > Ao copiar a pasta para outro PC, **não** leve o `bitu_config.json` nem o `bichinho.ico`: eles são as configurações e o visual de quem copiou.
 
@@ -274,7 +276,7 @@ A busca é sempre `assignee = currentUser() AND statusCategory != Done`, e ele a
 - O **log** apaga automaticamente qualquer coisa com cara de token ou senha.
 - As **tarefas do Jira e os dados das integrações nunca vão para a rede** dos amigos.
 - Plugins só vêm de dentro do app: **não existe instalação de código de terceiros**.
-- Na rede local só trafega o estado dos bichinhos (posição, nome, aparência, visitas, brincadeiras, recados), o nome do PC e há quanto tempo ele está ocioso. **Não existe comando remoto.**
+- Na rede local só trafega o estado dos bichinhos (posição, nome, aparência, visitas, brincadeiras, recados), o nome do PC, o formato dos monitores (só o tamanho e a posição de cada um, para o mapa) e há quanto tempo ele está ocioso. **Não existe comando remoto.**
 
 ---
 
