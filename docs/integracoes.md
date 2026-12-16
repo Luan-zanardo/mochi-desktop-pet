@@ -77,6 +77,16 @@ Depois inclua o módulo em `CATALOGO_MODULOS` (`companion/plugins.py`). A lista 
 ### Spotify (este PC): `spotify_local`
 Lê o título da janela do `Spotify.exe` a cada 1,5 s. `Artista - Música` = tocando; `Spotify`, `Spotify Free` ou `Spotify Premium` = pausado; anúncio = trata como parado. **Não precisa de conta nem de configuração.** Limitação: só enxerga o app de desktop deste PC. Celular e navegador ficam para o plugin com conta (fase 3b).
 
+### Música do YouTube: `youtube_musica`
+Menu do mascote → **Tocar música do YouTube...** → digite a música. Peças em `companion/servicos/_youtube.py`:
+
+- **Busca:** baixa a página pública `youtube.com/results` (filtro "só vídeos") e lê o `ytInitialData`. Pega o primeiro vídeo que não é ao vivo. Não usa conta nem chave de API. Só roda quando o usuário pede.
+- **Player:** abre o Chrome (ou o Edge) com `--user-data-dir=%LOCALAPPDATA%\Mochi\youtube` (perfil só do Mochi, sem contas), `--app=https://www.youtube.com/watch?v=<id>&list=RD<id>` (o mix automático segue tocando) e `--autoplay-policy=no-user-gesture-required`. A janela abre fora da tela e vira **camada 100% transparente** (`WS_EX_LAYERED` alfa 0 + `WS_EX_TRANSPARENT` + `WS_EX_TOOLWINDOW`): não aparece, deixa o mouse passar e fica fora da barra de tarefas e do Alt+Tab. Ela não é escondida nem minimizada de propósito: assim o navegador trava o vídeo. As opções `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding` e `--disable-features=CalculateNativeWinOcclusion` evitam a pausa por "janela coberta".
+- **Controle:** protocolo DevTools (`--remote-debugging-port=0`, porta lida do `DevToolsActivePort`, só `127.0.0.1`), com um cliente WebSocket mínimo em ctypes/socket. Usa a API do próprio player (`pauseVideo`, `playVideo`, `nextVideo`, `setVolume`, `getVideoData`).
+- **Propagandas:** quando o botão "Pular" fica visível (`.ytp-skip-ad-button`), o Mochi clica nele com `Input.dispatchMouseEvent`, como um clique de mouse. Se a opção estiver ligada, ele também deixa a propaganda **sem som** (`mute()`) e devolve o som depois. Propagandas sem botão "Pular" não são puladas nem aceleradas, porque isso seria bloquear anúncio, contra os termos do YouTube.
+- **Fechar:** "Parar a música", desligar o plugin ou sair do Mochi fecham o navegador (`Browser.close`). Se o Mochi cair, o PID fica em `mochi.pid` dentro do perfil, e o navegador que sobrou é fechado na próxima vez.
+- **Limitações:** precisa do Chrome ou do Edge. Não tem suas playlists nem o Premium, porque não usa sua conta. Se o YouTube mudar o site, a busca ou o botão de pular podem falhar até uma atualização.
+
 ### Sistema do Windows: `sistema`
 Bateria via `GetSystemPowerStatus` (a cada 30 s; aviso uma vez por descarga e crítico em 5% ou menos), carregador, jogo em foco (pastas de jogos conhecidas mais a lista "sempre é jogo" e a lista "nunca é jogo") e lembretes `HH:MM texto`, um por linha.
 
@@ -89,4 +99,4 @@ Adaptador do cliente que já existia (`jira_bitu.py`). Desligar o plugin para as
 py -m unittest discover -s tests
 ```
 
-Cobrem cofre, eventos, configurações em 3 níveis, várias contas, filtros de notificação, isolamento de erros, espera crescente, threads ligando e desligando, catálogo, Spotify (inclusive uma janela de verdade com o nome `Spotify.exe`), sistema e a integração do Companion.
+Cobrem cofre, eventos, configurações em 3 níveis, várias contas, filtros de notificação, isolamento de erros, espera crescente, threads ligando e desligando, catálogo, Spotify (inclusive uma janela de verdade com o nome `Spotify.exe`), YouTube (busca, comandos, propagandas e dança, sem internet), sistema e a integração do Companion.

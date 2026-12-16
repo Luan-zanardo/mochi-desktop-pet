@@ -118,6 +118,7 @@ Clique com o botão direito no bichinho (ou no ícone da bandeja):
 ├─ Visitas               ▸  levar o meu, convidar o de um amigo, chamar de volta
 ├─ Brincadeiras em rede  ▸  recado, esconde-esconde, bola, festa geral, reações, foguete
 ├─ Jira - minhas tarefas ▸  hoje, semana, atrasadas, resumo, ver todas
+├─ ▶ Tocar música do YouTube... (tocando: ▸ pausar/continuar, próxima, outra música, parar)
 ├─ Sumir por um tempo    ▸  5 min · 15 min · 30 min · 1 h · 2 h · até eu chamar
 ├─ ☑ Ficar paradinho
 ├─ ☑ Modo silencioso
@@ -155,6 +156,7 @@ Cada plugin liga e desliga sozinho e **não roda nada em segundo plano quando es
 | Plugin | O que faz | Precisa configurar? |
 |---|---|---|
 | 🎵 **Spotify (este PC)** | Dança enquanto a música toca no app do Spotify deste PC; para no pause ou no anúncio. Estilo, intensidade, mostrar o nome da música, só quando você está no PC | Não: lê só o título da janela do Spotify |
+| ▶️ **Música do YouTube** | Você digita a música no menu do bichinho, ele acha no YouTube e toca **em segundo plano, sem abrir nada na tela**, seguindo o mix do YouTube. Pausar, próxima, parar, volume próprio. Clica em **"Pular"** nas propagandas assim que o botão aparece e tira o som das que ainda não dá para pular. Dança enquanto toca | Não. Precisa do Chrome ou do Edge instalado (o Edge já vem no Windows) |
 | 💻 **Sistema do Windows** | Bateria baixa (limite ajustável), carregador, **modo gamer** (some enquanto um jogo está aberto e volta quando fecha) e lembretes de horário | Não |
 | 📋 **Jira** | O Jira de sempre, agora como plugin (pode desligar) | Endereço do Jira, e-mail e token de API |
 | 📬 Gmail, Outlook, IMAP, agendas, Spotify (conta), GitHub, Discord, Telegram e outros | **Em desenvolvimento.** Aparecem no catálogo com a análise do que cada um exige, sem botão de conectar | Ver [docs/integracoes.md](docs/integracoes.md) |
@@ -275,6 +277,7 @@ A busca é sempre `assignee = currentUser() AND statusCategory != Done`, e ele a
 - **Tokens das integrações** ficam criptografados com a proteção do Windows (DPAPI) em `companion_cofre.dat`: só o seu usuário, neste PC, consegue abrir. Nunca vão para o `bitu_config.json` nem para o log.
 - O **log** apaga automaticamente qualquer coisa com cara de token ou senha.
 - As **tarefas do Jira e os dados das integrações nunca vão para a rede** dos amigos.
+- A **Música do YouTube** usa um navegador invisível com um **perfil só do Mochi** (em `%LOCALAPPDATA%\Mochi\youtube`), sem nenhuma conta sua. O controle dele só aceita conexões do próprio PC, e a busca só acontece quando você pede.
 - Plugins só vêm de dentro do app: **não existe instalação de código de terceiros**.
 - Na rede local só trafega o estado dos bichinhos (posição, nome, aparência, visitas, brincadeiras, recados), o nome do PC, o formato dos monitores (só o tamanho e a posição de cada um, para o mapa) e há quanto tempo ele está ocioso. **Não existe comando remoto.**
 

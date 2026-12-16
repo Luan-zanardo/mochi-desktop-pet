@@ -2159,6 +2159,11 @@ class Pet:
         m.add_separator()
 
         # 3) liga/desliga rápido
+        yt = self.youtube()
+        if yt and yt.tocando():
+            m.add_cascade(label="▶ Música do YouTube", menu=self.menu_youtube(m, yt))
+        elif yt:
+            m.add_command(label="▶ Tocar música do YouTube...", command=self.pedir_youtube)
         if self.musica:
             m.add_command(label="Parar de dançar", command=lambda: self.musica_dancar(False))
         if not self.oculto:
@@ -2262,6 +2267,39 @@ class Pet:
             return None
         resta = self.oculto_ate - time.monotonic()
         return None if resta > 10 ** 8 else max(1, int(resta / 60 + 0.99))
+
+    # ---------- música do YouTube (plugin companion/servicos/youtube_musica.py) ----------
+    def youtube(self):
+        """O plugin do YouTube, se estiver ligado na Central (senão None)."""
+        c = self.companion
+        if not c or not c.config.deve_rodar("youtube_musica"):
+            return None
+        return c.plugins.instancias.get("youtube_musica")
+
+    def pedir_youtube(self):
+        self.pedir_texto("Música do YouTube", f"Qual música o {self.nome} coloca pra tocar?",
+                         lambda t: self.tocar_youtube(t), botao="Tocar", limite=100)
+
+    def tocar_youtube(self, termo):
+        yt = self.youtube()
+        if yt:
+            yt.pedir("tocar", termo)
+
+    def menu_youtube(self, pai, yt):
+        r = tk.Menu(pai, tearoff=0)
+        info = yt.info
+        titulo = info.get("titulo") or "carregando..."
+        r.add_command(label=f"♪ {titulo[:45]}{'…' if len(titulo) > 45 else ''}", state="disabled")
+        r.add_separator()
+        if info.get("estado") == "pausado":
+            r.add_command(label="Continuar", command=lambda: yt.pedir("continuar"))
+        else:
+            r.add_command(label="Pausar", command=lambda: yt.pedir("pausar"))
+        r.add_command(label="Próxima música", command=lambda: yt.pedir("proxima"))
+        r.add_command(label="Tocar outra música...", command=self.pedir_youtube)
+        r.add_separator()
+        r.add_command(label="Parar a música", command=lambda: yt.pedir("parar"))
+        return r
 
     def menu_sumir(self, pai):
         r = tk.Menu(pai, tearoff=0)
@@ -3238,7 +3276,7 @@ class Pet:
             return ""
         return "".join(ch for ch in t if ch.isprintable()).strip()[:n]
 
-    def pedir_texto(self, titulo, rotulo, ao_ok):
+    def pedir_texto(self, titulo, rotulo, ao_ok, botao="Enviar", limite=140):
         w = tk.Toplevel(self.root)
         w.title(titulo)
         w.attributes("-topmost", True)
@@ -3253,13 +3291,13 @@ class Pet:
         v = tk.StringVar()
         e = tk.Entry(w, textvariable=v, width=46, font=("Segoe UI", 10))
         e.pack(padx=16)
-        cont = tk.Label(w, text="0/140", font=("Segoe UI", 8), fg="#888", bg="#F7F3FF")
+        cont = tk.Label(w, text=f"0/{limite}", font=("Segoe UI", 8), fg="#888", bg="#F7F3FF")
         cont.pack(padx=16, anchor="e")
 
         def mudou(*_):
-            if len(v.get()) > 140:
-                v.set(v.get()[:140])
-            cont.configure(text=f"{len(v.get())}/140")
+            if len(v.get()) > limite:
+                v.set(v.get()[:limite])
+            cont.configure(text=f"{len(v.get())}/{limite}")
         v.trace_add("write", mudou)
 
         def ok(*_):
@@ -3269,7 +3307,7 @@ class Pet:
                 ao_ok(t)
         bf = tk.Frame(w, bg="#F7F3FF")
         bf.pack(fill="x", padx=16, pady=(6, 14))
-        tk.Button(bf, text="Enviar", width=10, command=ok).pack(side="right")
+        tk.Button(bf, text=botao, width=10, command=ok).pack(side="right")
         tk.Button(bf, text="Cancelar", width=10, command=w.destroy).pack(side="right", padx=6)
         e.bind("<Return>", ok)
         e.bind("<Escape>", lambda *_: w.destroy())

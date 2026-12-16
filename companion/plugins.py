@@ -16,6 +16,7 @@ from . import contrato as ct
 CATALOGO_MODULOS = [
     "companion.servicos.sistema",
     "companion.servicos.spotify_local",
+    "companion.servicos.youtube_musica",
     "companion.servicos.jira",
     "companion.servicos.planejados",
 ]
