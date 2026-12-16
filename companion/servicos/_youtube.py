@@ -6,28 +6,26 @@ Como funciona:
 - Player: abre o Chrome (ou o Edge) com um perfil SÓ DO MOCHI, numa janela totalmente transparente,
   que deixa os cliques passarem e não aparece na barra de tarefas nem no Alt+Tab. A música toca de verdade
   nessa janela, com o mix do YouTube ("list=RD<id>"), que segue tocando sozinho.
-- Controle: pelo protocolo de depuração do próprio navegador (DevTools), só em 127.0.0.1 e só nesse
-  perfil separado (sem nenhuma conta logada). É assim que o Mochi pausa, pula de música, clica no botão
-  "Pular" das propagandas e lê o nome da música.
+- Controle: sem nenhuma ferramenta de automação. Pausar, continuar e próxima são os comandos de mídia do
+  Windows (WM_APPCOMMAND) mandados só para a janela do Mochi; o nome da música vem do título da janela;
+  "está tocando?" vem do medidor de som do Windows (_audio.py).
 
-Limitações honestas: propagandas que não têm botão "Pular" não são puladas (seria bloquear anúncio,
-o que vai contra os termos do YouTube); o Mochi só tira o som delas, se você quiser. Se o YouTube mudar
-a página, a busca ou o botão de pular podem parar de funcionar até o Mochi ser atualizado.
+Por que não usar o DevTools (depuração remota)? Testado em 12/2026: com o navegador aberto com
+--remote-debugging-port (ou -pipe), o YouTube corta o vídeo depois de ~40-80 s com "Algo deu errado"
+(proteção de streaming, erro ump.spsrejectfailure), mesmo sem nenhum comando. Sem essa opção, toca normal.
+Sem DevTools o Mochi não enxerga a página, então não pula nem silencia propagandas.
 """
-import base64
 import ctypes
 import json
 import os
 import re
-import socket
-import struct
 import subprocess
 import time
 import urllib.parse
 import urllib.request
 from ctypes import wintypes
 
-from . import _win
+from . import _audio, _win
 
 AGENTE = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
           "Chrome/131.0.0.0 Safari/537.36")
@@ -83,16 +81,27 @@ def buscar(termo, limite=5, timeout=10, abrir=None):
     url = "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": termo, "sp": SO_VIDEOS})
     req = urllib.request.Request(url, headers={"User-Agent": AGENTE, "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.5"})
     abrir = abrir or urllib.request.urlopen
-    with abrir(req, timeout=timeout) as r:
-        html = r.read(4_000_000).decode("utf-8", "replace")
-    return ler_resultados(html, limite)
+    for tentativa in range(3):  # às vezes o YouTube devolve uma página sem os resultados: tenta de novo
+        with abrir(req, timeout=timeout) as r:
+            html = r.read(4_000_000).decode("utf-8", "replace")
+        achados = ler_resultados(html, limite)
+        if achados:
+            return achados
+        if tentativa < 2:
+            time.sleep(1 + tentativa)
+    return []
 
 
-def url_do_mix(video_id):
-    """Vídeo + o mix automático dele (o YouTube monta a playlist e segue tocando)."""
+def url_do_mix(video_id, inicio=0, lista=None):
+    """Vídeo + o mix automático dele (o YouTube monta a playlist e segue tocando).
+    inicio: segundo onde começar (para retomar depois de uma queda)."""
     if not ID_OK.match(video_id or ""):
         raise ValueError("id de vídeo inválido")
-    return f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}"
+    lista = lista or f"RD{video_id}"
+    if not re.match(r"^[A-Za-z0-9_-]{2,64}$", lista):
+        raise ValueError("lista inválida")
+    url = f"https://www.youtube.com/watch?v={video_id}&list={lista}"
+    return url + (f"&t={int(inicio)}s" if inicio and inicio > 0 else "")
 
 
 # ======================= NAVEGADOR =======================
@@ -108,98 +117,6 @@ def achar_navegador(preferencia="auto"):
     return ""
 
 
-class CDP:
-    """Cliente mínimo do protocolo DevTools (WebSocket), só com o que o player precisa."""
-
-    def __init__(s, ws_url, timeout=5):
-        if not ws_url.startswith("ws://127.0.0.1:"):
-            raise ValueError("só conecta no próprio PC")
-        resto = ws_url[len("ws://"):]
-        host, caminho = resto.split("/", 1)
-        h, p = host.split(":")
-        s.sock = socket.create_connection((h, int(p)), timeout=timeout)
-        chave = base64.b64encode(os.urandom(16)).decode()
-        s.sock.sendall((f"GET /{caminho} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
-                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {chave}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            parte = s.sock.recv(4096)
-            if not parte:
-                raise ConnectionError("navegador fechou a conexão")
-            buf += parte
-        if b" 101 " not in buf.split(b"\r\n", 1)[0]:
-            raise ConnectionError("navegador recusou a conexão")
-        s._sobra = buf.split(b"\r\n\r\n", 1)[1]
-        s._id = 0
-
-    def _ler(s, n):
-        d = s._sobra[:n]
-        s._sobra = s._sobra[n:]
-        while len(d) < n:
-            parte = s.sock.recv(n - len(d))
-            if not parte:
-                raise ConnectionError("navegador fechou a conexão")
-            d += parte
-        return d
-
-    def _enviar(s, dados):
-        n = len(dados)
-        if n < 126:
-            cab = bytes([0x81, 0x80 | n])
-        elif n < 65536:
-            cab = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
-        else:
-            cab = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
-        masc = os.urandom(4)
-        s.sock.sendall(cab + masc + bytes(b ^ masc[i % 4] for i, b in enumerate(dados)))
-
-    def _quadro(s):
-        b1, b2 = s._ler(2)
-        n = b2 & 127
-        if n == 126:
-            n = struct.unpack(">H", s._ler(2))[0]
-        elif n == 127:
-            n = struct.unpack(">Q", s._ler(8))[0]
-        if b2 & 0x80:
-            s._ler(4)  # servidor não deveria mascarar; ignora
-        return b1 & 0x0F, s._ler(n)
-
-    def chamar(s, metodo, **params):
-        s._id += 1
-        meu = s._id
-        s._enviar(json.dumps({"id": meu, "method": metodo, "params": params}).encode())
-        partes = b""
-        while True:
-            op, dados = s._quadro()
-            if op == 8:
-                raise ConnectionError("navegador fechou a conexão")
-            if op == 9:  # ping
-                continue
-            partes += dados
-            if op == 0 or op in (1, 2):
-                try:
-                    msg = json.loads(partes)
-                except ValueError:
-                    continue  # quadro em pedaços
-                partes = b""
-                if msg.get("id") == meu:
-                    if "error" in msg:
-                        raise RuntimeError(msg["error"].get("message", "erro do navegador"))
-                    return msg.get("result", {})
-
-    def avaliar(s, expr):
-        r = s.chamar("Runtime.evaluate", expression=expr, returnByValue=True)
-        if "exceptionDetails" in r:
-            raise RuntimeError("erro no script da página")
-        return r.get("result", {}).get("value")
-
-    def fechar(s):
-        try:
-            s.sock.close()
-        except OSError:
-            pass
-
-
 # ---- janela invisível ----
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -212,11 +129,19 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 GWL_EXSTYLE = -20
 WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE = (
     0x80000, 0x20, 0x80, 0x40000, 0x08000000)
 INVISIVEL = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+WM_APPCOMMAND, WM_CLOSE = 0x0319, 0x0010
+CMD_PROXIMA = 11  # comando de mídia "próxima faixa" (o Chrome atende mesmo com a janela invisível)
+WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x0100, 0x0101, 0x0102
 
 
 def janelas_do_processo(pid):
@@ -241,7 +166,7 @@ def tornar_invisivel(hwnd):
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | INVISIVEL) & ~WS_EX_APPWINDOW)
     user32.SetLayeredWindowAttributes(hwnd, 0, 0, 2)  # LWA_ALPHA = 0
     # volta pra dentro da tela (abriu lá fora para não piscar), atrás de tudo, sem pegar o foco
-    user32.SetWindowPos(hwnd, wintypes.HWND(1), 0, 0, 640, 400, 0x0010 | 0x0040)  # NOACTIVATE|SHOWWINDOW
+    user32.SetWindowPos(hwnd, wintypes.HWND(1), 0, 0, 800, 500, 0x0010 | 0x0040)  # NOACTIVATE|SHOWWINDOW
     return True
 
 
@@ -251,21 +176,29 @@ def processo_vivo(pid):
     return bool(_win.caminho_processo(pid))
 
 
+def limpar_titulo(t):
+    """'(2) Coldplay - Yellow (Official Video) - YouTube' -> 'Coldplay - Yellow (Official Video)'."""
+    t = re.sub(r"^\(\d+\)\s*", "", (t or "").strip())
+    t = re.sub(r"\s*[-–]\s*YouTube$", "", t)
+    if t.lower() in ("youtube", "") or t.startswith("www.youtube.com"):
+        return ""
+    return t
+
+
 class Player:
     """Um navegador invisível tocando YouTube. Todos os métodos rodam na thread do plugin."""
 
     PERFIL_PADRAO = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Mochi", "youtube")
+    LIMIAR_SOM = 0.002  # pico abaixo disso = silêncio
 
     def __init__(s, perfil=None, navegador="auto"):
         s.perfil = perfil or s.PERFIL_PADRAO
         s.preferencia = navegador
         s.proc = None
         s.pid = 0
-        s.cdp = None
-        s._mudo_por_nos = False
-        s._volume, s._volume_ok = 60, False
+        s._familia = set()
+        s._familia_em = 0.0
 
-    # ---------- abrir / fechar ----------
     @property
     def aberto(s):
         return s.proc is not None and s.proc.poll() is None
@@ -284,53 +217,41 @@ class Player:
         if exe in ("chrome.exe", "msedge.exe"):
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(velho)], capture_output=True,
                            creationflags=0x08000000)
-            time.sleep(0.5)
+            fim = time.monotonic() + 5  # espera fechar de verdade, senão o novo se junta ao que está morrendo
+            while processo_vivo(velho) and time.monotonic() < fim:
+                time.sleep(0.1)
+            time.sleep(0.3)
 
-    def abrir(s, url, volume=60):
-        if s.aberto and s._conectar():
-            s.cdp.chamar("Page.navigate", url=url)
-            s._mudo_por_nos = False
-            s._volume = volume
-            s._volume_ok = False
-            return
+    def abrir(s, url):
+        """Abre (ou reabre) o player tocando essa URL. Trocar de música = fechar e abrir de novo."""
         s.fechar()
         exe = achar_navegador(s.preferencia)
         if not exe:
             raise FileNotFoundError("Não achei o Google Chrome nem o Microsoft Edge neste PC.")
         os.makedirs(s.perfil, exist_ok=True)
         s._matar_sobras()
-        try:
-            os.remove(os.path.join(s.perfil, "DevToolsActivePort"))
-        except OSError:
-            pass
         foco = user32.GetForegroundWindow()
-        args = [exe, f"--user-data-dir={s.perfil}", "--remote-debugging-port=0",
-                "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check",
+        # Nada de --remote-debugging-*: com isso o YouTube corta o vídeo (ver o topo do arquivo).
+        args = [exe, f"--user-data-dir={s.perfil}", "--no-first-run", "--no-default-browser-check",
                 "--disable-sync", "--autoplay-policy=no-user-gesture-required",
                 # janela invisível não pode ser tratada como "escondida", senão o vídeo para
                 "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
                 "--disable-background-timer-throttling", "--disable-features=CalculateNativeWinOcclusion",
-                "--window-position=-32000,-32000", "--window-size=640,400", f"--app={url}"]
+                "--window-position=-32000,-32000", "--window-size=800,500", f"--app={url}"]
         s.proc = subprocess.Popen(args, creationflags=0x08000000)
         s.pid = s.proc.pid
+        s._familia, s._familia_em = set(), 0.0
         with open(s._arq_pid(), "w") as f:
             f.write(str(s.pid))
-        s._volume, s._volume_ok = volume, False
         fim = time.monotonic() + 15
-        escondeu = False
         while time.monotonic() < fim and s.aberto:
             if s.esconder():
-                escondeu = True
-            if escondeu and s._conectar():
                 break
             time.sleep(0.1)
         if foco:
             user32.SetForegroundWindow(foco)  # devolve o foco pra quem estava usando
         if not s.aberto:
             raise RuntimeError("O navegador fechou logo depois de abrir.")
-        if not s.cdp:
-            s.fechar()
-            raise RuntimeError("O navegador abriu, mas não respondeu.")
 
     def esconder(s):
         """Deixa invisível qualquer janela nova do navegador. Devolve True se há alguma janela."""
@@ -339,33 +260,15 @@ class Player:
             tornar_invisivel(h)
         return bool(js)
 
-    def _conectar(s):
-        if s.cdp:
-            return True
-        try:
-            with open(os.path.join(s.perfil, "DevToolsActivePort")) as f:
-                porta = int(f.readline().strip())
-            alvos = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{porta}/json/list", timeout=2).read())
-        except (OSError, ValueError):
-            return False
-        for a in alvos:
-            if a.get("type") == "page" and "youtube.com" in a.get("url", ""):
-                try:
-                    s.cdp = CDP(a["webSocketDebuggerUrl"])
-                    return True
-                except (OSError, ValueError, KeyError):
-                    return False
-        return False
+    def _janela(s):
+        js = janelas_do_processo(s.pid) if s.pid else []
+        return js[0] if js else None
 
     def fechar(s):
-        if s.cdp:
-            try:
-                s.cdp.chamar("Browser.close")
-            except Exception:
-                pass
-            s.cdp.fechar()
-            s.cdp = None
         if s.proc is not None:
+            h = s._janela()
+            if h:
+                user32.PostMessageW(h, WM_CLOSE, 0, 0)  # fecha educadamente
             try:
                 s.proc.wait(3)
             except subprocess.TimeoutExpired:
@@ -378,64 +281,40 @@ class Player:
             pass
         s.pid = 0
 
-    # ---------- controle ----------
-    JS_ESTADO = r"""(()=>{const p=document.getElementById('movie_player');
-if(!p||!p.getPlayerState)return {ok:false};
-const ad=p.classList.contains('ad-showing');let pular=null;
-if(ad){const b=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
- if(b&&b.offsetParent!==null){const r=b.getBoundingClientRect();if(r.width>0)pular=[r.x+r.width/2,r.y+r.height/2];}}
-const d=p.getVideoData?p.getVideoData():{};
-return {ok:true,estado:p.getPlayerState(),ad:ad,pular:pular,mudo:p.isMuted(),volume:p.getVolume(),
- titulo:(d&&d.title)||'',autor:(d&&d.author)||'',id:(d&&d.video_id)||''};})()"""
+    # ---------- leitura ----------
+    def _processos(s):
+        agora = time.monotonic()
+        if agora - s._familia_em > 5:  # o processo de áudio do navegador pode nascer depois
+            s._familia, s._familia_em = _audio.familia(s.pid), agora
+        return s._familia
 
-    def _js(s, expr):
-        if not s._conectar():
-            raise ConnectionError("sem conexão com o navegador")
-        try:
-            return s.cdp.avaliar(expr)
-        except (OSError, ConnectionError):
-            s.cdp.fechar()
-            s.cdp = None
-            raise
-
-    def _clicar(s, x, y):
-        """Clique de verdade (como o do mouse) dentro da página invisível."""
-        for tipo in ("mousePressed", "mouseReleased"):
-            s.cdp.chamar("Input.dispatchMouseEvent", type=tipo, x=x, y=y, button="left", clickCount=1)
-
-    def estado(s, pular_anuncio=True, silenciar_anuncio=True):
-        """Lê o player e cuida das propagandas. Devolve dict (ou None se a página ainda não carregou)."""
+    def estado(s):
+        """{"titulo", "som", "pico"}: o que a janela mostra e se está saindo som agora."""
         s.esconder()
-        e = s._js(s.JS_ESTADO)
-        if not e or not e.get("ok"):
-            return None
-        e["pulou"] = False
-        if e["ad"]:
-            if pular_anuncio and e.get("pular"):
-                s._clicar(*e["pular"])
-                e["pulou"] = True
-            if silenciar_anuncio and not e["mudo"]:
-                s._js("document.getElementById('movie_player').mute()")
-                s._mudo_por_nos = True
-        else:
-            if s._mudo_por_nos:
-                s._js("document.getElementById('movie_player').unMute()")
-                s._mudo_por_nos = False
-                e["mudo"] = False
-            if not s._volume_ok and e["estado"] in (1, 2, 3):
-                s._js(f"document.getElementById('movie_player').setVolume({int(s._volume)})")
-                s._volume_ok = True
-        return e
+        h = s._janela()
+        pico = _audio.pico(s._processos()) if s.pid else None
+        return {"titulo": limpar_titulo(_win.titulo(h)) if h else "", "som": bool(pico and pico > s.LIMIAR_SOM),
+                "pico": pico}
 
-    def pausar(s):
-        s._js("document.getElementById('movie_player').pauseVideo()")
+    # ---------- controle (comandos de mídia só para a janela do Mochi) ----------
+    def _comando(s, cmd):
+        h = s._janela()
+        if not h:
+            raise ConnectionError("sem janela do player")
+        user32.SendMessageW(h, WM_APPCOMMAND, h, cmd << 16)
 
-    def continuar(s):
-        s._js("document.getElementById('movie_player').playVideo()")
+    def alternar(s):
+        """Play/pause pela tecla "k" do YouTube, entregue só à página do player (não mexe no seu teclado).
+        (O comando de mídia play/pause pausa, mas o Chrome não retoma com ele numa janela invisível.)
+        Quem chama decide quando usar, olhando o medidor de som (estado()["som"])."""
+        h = s._janela()
+        if not h:
+            raise ConnectionError("sem janela do player")
+        alvo = user32.FindWindowExW(h, None, "Chrome_RenderWidgetHostHWND", None) or h
+        sc = user32.MapVirtualKeyW(0x4B, 0) << 16
+        user32.PostMessageW(alvo, WM_KEYDOWN, 0x4B, 1 | sc)
+        user32.PostMessageW(alvo, WM_CHAR, ord("k"), 1 | sc)
+        user32.PostMessageW(alvo, WM_KEYUP, 0x4B, 1 | sc | (0xC0 << 24))
 
     def proxima(s):
-        s._js("document.getElementById('movie_player').nextVideo()")
-
-    def volume(s, v):
-        s._volume = max(0, min(100, int(v)))
-        s._js(f"document.getElementById('movie_player').setVolume({s._volume})")
+        s._comando(CMD_PROXIMA)

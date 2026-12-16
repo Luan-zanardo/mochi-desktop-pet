@@ -2,18 +2,23 @@
 
 - Nada aparece na tela: o player roda num navegador invisível (veja _youtube.py).
 - Depois da primeira música, segue o mix automático do YouTube.
-- Propagandas: clica em "Pular" assim que o botão aparece e, se você quiser, tira o som delas enquanto
-  não dá para pular. Propagandas sem botão "Pular" não são bloqueadas.
-- O mascote dança enquanto toca, igual ao plugin do Spotify.
+- O mascote dança só enquanto sai som de verdade desse player (medidor do Mixer de volume do Windows).
+  Se o som parar por qualquer motivo, ele para de dançar.
+- Propagandas não são puladas: para enxergar o botão "Pular" o Mochi precisaria controlar a página pelo
+  DevTools, e com isso o YouTube corta o vídeo depois de ~1 minuto (ver _youtube.py).
 
 Sem conta e sem chave de API. A busca usa a página pública de resultados do YouTube.
 """
 import queue
+import time
 
 from .. import contrato as ct
 from . import _youtube as yt
 
-NOMES_ESTADO = {1: "tocando", 2: "pausado", 3: "carregando", 0: "acabou", -1: "carregando", 5: "carregando"}
+ECO_DA_PAUSA = 3         # o medidor ainda mostra som por um instante depois de pausar
+PAUSA_CURTA = 4          # silêncio de até 4 s (troca de música, buffer) não para a dança
+RECUPERAR_APOS = 15      # silêncio inesperado: manda "tocar" de novo depois disso
+DESISTIR_APOS = 60       # e desiste (fecha o player e avisa) depois disso
 
 
 class YoutubeMusica(ct.Plugin):
@@ -22,27 +27,24 @@ class YoutubeMusica(ct.Plugin):
     categoria = "musica"
     descricao = ("Clique com o botão direito no mascote → Música do YouTube, digite a música e ela toca "
                  "em segundo plano, seguindo o mix do YouTube. Sem abrir nada na sua tela.")
-    versao = "1.0"
+    versao = "1.1"
     icone = "▶️"
     autenticacao = ["nenhuma"]
     permissoes = ["Pesquisar no YouTube o que você digitar (só quando você pedir)",
                   "Abrir o Chrome ou o Edge numa janela invisível, com um perfil só do Mochi (sem suas contas)",
-                  "Controlar esse navegador invisível pelo próprio PC (pausar, próxima, pular propaganda)"]
+                  "Mandar só para essa janela os comandos de mídia (pausar, continuar, próxima)",
+                  "Ver no Mixer de volume do Windows se essa janela está tocando som (não grava nada)"]
     multi_conta = False
     ativo_por_padrao = True  # sem pedido seu, não faz nada (nem acessa a internet)
     intervalo = 1
     eventos = [("musica.tocando", "Começou a tocar (ou voltou do pause)"),
                ("musica.mudou", "Passou para a próxima música do mix"),
-               ("musica.pausou", "Pausou"),
+               ("musica.pausou", "Pausou, ou o som parou"),
                ("musica.parou", "Parou a música (fechou o player)"),
-               ("youtube.aviso", "Recado do player (pesquisando, não achou, propaganda pulada...)")]
+               ("youtube.aviso", "Recado do player (pesquisando, não achou, parou de tocar...)")]
     acoes = [("tocar", "Pesquisar e tocar uma música"), ("pausar", "Pausar"), ("continuar", "Continuar"),
              ("proxima", "Próxima música"), ("parar", "Parar a música")]
     opcoes = [
-        ct.Opcao("volume", "Volume do YouTube", "int", 70, minimo=0, maximo=100, unidade="%",
-                 dica="Só do player do Mochi, não mexe no volume do Windows."),
-        ct.Opcao("pular_anuncio", "Pular propagandas quando aparecer o botão \"Pular\"", "bool", True),
-        ct.Opcao("silenciar_anuncio", "Tirar o som da propaganda enquanto não dá para pular", "bool", True),
         ct.Opcao("navegador", "Navegador usado (invisível)", "escolha", "auto",
                  escolhas=[("auto", "Automático (Chrome, se não tiver, Edge)"), ("chrome", "Google Chrome"),
                            ("edge", "Microsoft Edge")]),
@@ -58,16 +60,18 @@ class YoutubeMusica(ct.Plugin):
     ]
     requisitos = ""
     limitacoes = ("Precisa do Google Chrome ou do Microsoft Edge instalado (o Edge já vem no Windows). "
-                  "Propagandas sem botão \"Pular\" não são puladas, só ficam sem som (se a opção estiver ligada). "
-                  "Como não usa sua conta, não tem suas playlists nem o YouTube Premium. "
-                  "Se o YouTube mudar o site, a busca ou o pular propaganda podem falhar até uma atualização do Mochi.")
+                  "Não pula nem silencia propagandas: para isso o Mochi teria que controlar a página por uma "
+                  "ferramenta de automação, e com ela o YouTube interrompe o vídeo depois de ~1 minuto. "
+                  "O volume é o do Windows. Como não usa sua conta, não tem suas playlists nem o YouTube Premium. "
+                  "Se o YouTube mudar o site, a busca pode falhar até uma atualização do Mochi.")
     documentacao = ""
 
-    def __init__(s, player=None, buscar=None):
+    def __init__(s, player=None, buscar=None, relogio=None):
         super().__init__()
         s._player_fixo = player
         s.player = player
         s._buscar = buscar or yt.buscar
+        s._agora = relogio or time.monotonic
         s.fila = queue.Queue()
         s.info = {"aberto": False, "estado": "fechado", "titulo": "", "autor": ""}
 
@@ -92,12 +96,18 @@ class YoutubeMusica(ct.Plugin):
     def _fechar(s, ctx):
         if s.player is not None and (s.player.aberto or s.player.pid):
             s.player.fechar()
-        if ctx.memoria.get("estado") in ("tocando", "pausado", "carregando", "anuncio"):
+        if ctx.memoria.get("dancando"):
             ctx.publicar(ct.Evento("musica.parou", s.id, {}))
-        ctx.memoria.update(estado="fechado", id="", dancar=None)
+        ctx.memoria.clear()
         s.info = {"aberto": False, "estado": "fechado", "titulo": "", "autor": ""}
 
+    def _parar_danca(s, ctx):
+        if ctx.memoria.get("dancando"):
+            ctx.publicar(ct.Evento("musica.pausou", s.id, {}))
+            ctx.memoria["dancando"] = False
+
     def _comando(s, ctx, acao, termo):
+        m = ctx.memoria
         if acao == "tocar":
             s._aviso(ctx, f"Procurando “{termo}” no YouTube...")
             try:
@@ -110,24 +120,40 @@ class YoutubeMusica(ct.Plugin):
                 return
             v = achados[0]
             p = s._garantir_player(ctx)
+            s._parar_danca(ctx)
             try:
-                p.abrir(yt.url_do_mix(v["id"]), volume=ctx.opcao("volume"))
-            except FileNotFoundError as e:
+                p.abrir(yt.url_do_mix(v["id"]))
+            except (FileNotFoundError, RuntimeError) as e:
                 s._aviso(ctx, str(e))
+                s._fechar(ctx)
                 return
-            ctx.memoria.update(estado="carregando", id="")
+            m.clear()
+            m.update(aberto_em=s._agora(), ultimo_som=None, titulo=v["titulo"])
             s.info = {"aberto": True, "estado": "carregando", "titulo": v["titulo"], "autor": v["canal"]}
             return
         if s.player is None or not s.player.aberto:
             return
         if acao == "parar":
             s._fechar(ctx)
-        elif acao == "pausar":
-            s.player.pausar()
-        elif acao == "continuar":
-            s.player.continuar()
-        elif acao == "proxima":
-            s.player.proxima()
+            return
+        try:
+            if acao == "pausar":
+                if s.player.estado()["som"]:  # play/pause alterna: só manda se está tocando
+                    s.player.alternar()
+                m["pausado"], m["pausado_em"] = True, s._agora()
+                s._parar_danca(ctx)
+                s.info = dict(s.info, estado="pausado")
+            elif acao == "continuar":
+                if not s.player.estado()["som"]:
+                    s.player.alternar()
+                m["pausado"] = False
+                m["ultimo_som"] = s._agora()  # dá um tempinho para o som voltar
+            elif acao == "proxima":
+                s.player.proxima()
+                m["pausado"] = False
+                m["ultimo_som"] = s._agora()
+        except ConnectionError:
+            pass
 
     def trabalhar(s, ctx):
         m = ctx.memoria
@@ -147,41 +173,50 @@ class YoutubeMusica(ct.Plugin):
         if not p.aberto:  # fecharam o navegador por fora (ou caiu)
             s._fechar(ctx)
             return
-        try:
-            e = p.estado(bool(ctx.opcao("pular_anuncio")), bool(ctx.opcao("silenciar_anuncio")))
-        except (OSError, ConnectionError, RuntimeError):
-            return  # página carregando: tenta na próxima rodada
-        if e is None:
-            return
-        if e["pulou"]:
-            m["pulos"] = m.get("pulos", 0) + 1
-        if e["ad"]:
-            ctx.estado("Propaganda" + (" (sem som)" if e["mudo"] else ""))
-            s.info = dict(s.info, estado="anuncio")
-            return  # durante a propaganda o mascote continua como estava
-        estado = NOMES_ESTADO.get(e["estado"], "carregando")
-        antes = m.get("estado", "fechado")
-        titulo, autor, vid = e["titulo"], e["autor"], e["id"]
+        e = p.estado()
+        agora = s._agora()
+        titulo = e["titulo"] or m.get("titulo", "")
         dancar = bool(ctx.opcao("dancar"))
+        eco = m.get("pausado") and agora - m.get("pausado_em", 0) < ECO_DA_PAUSA
+        if e["som"] and not eco:
+            m["ultimo_som"] = agora
+            m["cutucou"] = False
+            m["pausado"] = False  # se voltou a tocar por fora (tecla de mídia do teclado), vale também
+        if m.get("pausado"):
+            estado = "pausado"
+        else:
+            desde = m.get("ultimo_som") or m.get("aberto_em", agora)
+            silencio = agora - desde
+            estado = "tocando" if m.get("ultimo_som") and silencio <= PAUSA_CURTA else "silencio"
+            if estado == "silencio" and silencio >= RECUPERAR_APOS and not m.get("cutucou"):
+                m["cutucou"] = True  # tenta destravar uma vez com play/pause (está em silêncio)
+                try:
+                    p.alternar()
+                except ConnectionError:
+                    pass
+            if estado == "silencio" and silencio >= DESISTIR_APOS:
+                tocou = bool(m.get("ultimo_som"))
+                s._aviso(ctx, "A música parou de tocar e não voltou. Quer tentar outra?" if tocou else
+                         "O YouTube não começou a tocar. Tenta de novo daqui a pouco?")
+                s._fechar(ctx)
+                return
         if estado == "tocando":
-            if antes != "tocando" or dancar != m.get("dancar"):
-                ctx.publicar(ct.Evento("musica.tocando", s.id, {"artista": autor, "faixa": titulo}))
-            elif vid != m.get("id"):
+            if not m.get("dancando") or dancar != m.get("dancar"):
+                ctx.publicar(ct.Evento("musica.tocando", s.id, {"artista": "", "faixa": titulo}))
+                m["dancando"] = True
+            elif titulo and titulo != m.get("titulo"):
                 txt = f"Tocando: {titulo}" if ctx.opcao("avisar") else None
-                ctx.publicar(ct.Evento("musica.mudou", s.id, {"artista": autor, "faixa": titulo}, texto=txt,
+                ctx.publicar(ct.Evento("musica.mudou", s.id, {"artista": "", "faixa": titulo}, texto=txt,
                                        prioridade=ct.INFORMATIVA))
-            m["id"] = vid
-        elif estado == "pausado" and antes == "tocando":
-            ctx.publicar(ct.Evento("musica.pausou", s.id, {}))
-        if estado in ("tocando", "pausado") or antes not in ("tocando", "pausado"):
-            m["estado"] = estado
+        else:
+            s._parar_danca(ctx)
         m["dancar"] = dancar
-        if int(e.get("volume", -1)) != int(ctx.opcao("volume")) and estado == "tocando" and not e["mudo"]:
-            p.volume(ctx.opcao("volume"))
-        s.info = {"aberto": True, "estado": m["estado"], "titulo": titulo, "autor": autor}
-        nome = {"tocando": "Tocando", "pausado": "Pausado"}.get(m["estado"], "Carregando")
-        extra = f" · {m['pulos']} propaganda(s) pulada(s)" if m.get("pulos") else ""
-        ctx.estado(f"{nome}: {titulo}{extra}" if titulo else nome)
+        if titulo:
+            m["titulo"] = titulo
+        visivel = estado if (m.get("ultimo_som") or estado == "pausado") else "carregando"
+        s.info = {"aberto": True, "estado": visivel, "titulo": titulo, "autor": ""}
+        nome = {"tocando": "Tocando", "pausado": "Pausado", "silencio": "Sem som", "carregando": "Carregando"}[visivel]
+        ctx.estado(f"{nome}: {titulo}" if titulo else nome)
 
     def parar(s, ctx):
         s._fechar(ctx)  # desligaram o plugin ou o Mochi está saindo: fecha o navegador invisível
